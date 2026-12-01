@@ -1,0 +1,26 @@
+# Abaikan seluruh berkas Android, Gradle, keystore, dan test lokal saat deploy ke Vercel
+.aistudio
+.build-outputs
+.env
+.env.*
+.git
+.gradle
+app
+build
+build.gradle.kts
+database
+debug.keystore
+debug.keystore.base64
+firebase-blueprint.json
+firebase.json
+firestore.rules
+firestore.test.js
+gradle
+gradle.properties
+metadata.json
+settings.gradle.kts
+*.apk
+*.aab
+*.keystore
+*.jks
+*-debug.log
