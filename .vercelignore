@@ -13,6 +13,7 @@ debug.keystore
 debug.keystore.base64
 firebase-blueprint.json
 firebase.json
+.firebaserc
 firestore.rules
 firestore.test.js
 gradle

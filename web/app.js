@@ -503,6 +503,7 @@ function renderAuthError(err) {
     const host = window.location.hostname || window.location.host || "returmart.vercel.app";
     const projectId = FIREBASE_CONFIG.projectId || "";
     const consoleUrl = `https://console.firebase.google.com/project/${encodeURIComponent(projectId)}/authentication/settings`;
+    const hostingUrl = `https://${projectId}.web.app`;
 
     el.authError.innerHTML = `
       <div class="auth-error-title">Domain belum diizinkan oleh Firebase Authentication</div>
@@ -511,13 +512,15 @@ function renderAuthError(err) {
         <button id="btn-copy-domain" type="button" class="btn-copy-domain">Salin Domain</button>
       </div>
       <ol class="auth-error-steps">
-        <li>Klik tombol <strong>Buka Pengaturan Firebase</strong> di bawah.</li>
-        <li>Pilih tab <strong>Authorized domains</strong> lalu klik <strong>Add domain</strong>.</li>
-        <li>Tempel <code>${escapeHtml(host)}</code> lalu klik <strong>Add</strong>.</li>
-        <li>Kembali ke halaman ini lalu klik <strong>Masuk dengan Google</strong> lagi.</li>
+        <li>Di Firebase Console, buka menu kiri <strong>Build &rarr; Authentication</strong>, lalu tab <strong>Settings</strong> (di HP ketuk ikon menu di atas jika tersembunyi).</li>
+        <li>Pilih submenu <strong>Authorized domains</strong>, ketuk <strong>Add domain</strong>, tempel <code>${escapeHtml(host)}</code>, lalu simpan.</li>
+        <li>Atau deploy ke Firebase Hosting agar Login Google otomatis aktif di <code>${escapeHtml(projectId)}.web.app</code>.</li>
       </ol>
       <a class="auth-console-link" href="${escapeHtml(consoleUrl)}" target="_blank" rel="noopener noreferrer">
         Buka Pengaturan Firebase (${escapeHtml(projectId)})
+      </a>
+      <a class="auth-hosting-link" href="${escapeHtml(hostingUrl)}" target="_blank" rel="noopener noreferrer">
+        Buka Versi Firebase Hosting (${escapeHtml(projectId)}.web.app)
       </a>
     `;
 
