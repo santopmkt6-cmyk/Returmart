@@ -1,0 +1,213 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.seededSampleData is bool &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100));
+    }
+
+    function isValidReturnItem(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.returnNumber is string &&
+             data.returnNumber.size() >= 3 &&
+             data.returnNumber.size() <= 40 &&
+             data.requestDateEpochDay is int &&
+             data.requestDateEpochDay >= 0 &&
+             data.requestDateEpochDay <= 100000 &&
+             data.staffName is string &&
+             data.staffName.size() >= 1 &&
+             data.staffName.size() <= 80 &&
+             data.returnType is string &&
+             data.returnType in ['SUPPLIER', 'CUSTOMER'] &&
+             data.partnerName is string &&
+             data.partnerName.size() >= 1 &&
+             data.partnerName.size() <= 120 &&
+             data.itemName is string &&
+             data.itemName.size() >= 1 &&
+             data.itemName.size() <= 150 &&
+             data.sku is string &&
+             data.sku.size() >= 1 &&
+             data.sku.size() <= 60 &&
+             data.quantity is int &&
+             data.quantity >= 1 &&
+             data.quantity <= 1000000 &&
+             data.unit is string &&
+             data.unit.size() >= 1 &&
+             data.unit.size() <= 30 &&
+             data.unitPrice is int &&
+             data.unitPrice >= 0 &&
+             data.unitPrice <= 1000000000 &&
+             data.totalValue is int &&
+             data.totalValue >= 0 &&
+             data.totalValue <= 100000000000 &&
+             data.reason is string &&
+             data.reason.size() >= 1 &&
+             data.reason.size() <= 200 &&
+             data.status is string &&
+             data.status in ['WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 250000)) &&
+             (!('resolutionType' in data) || (data.resolutionType is string && data.resolutionType in ['NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE'])) &&
+             (!('followUpNote' in data) || (data.followUpNote is string && data.followUpNote.size() <= 500));
+    }
+
+    function isValidReturnHistory(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             isValidId(data.returnId) &&
+             data.returnNumber is string &&
+             data.returnNumber.size() >= 3 &&
+             data.returnNumber.size() <= 40 &&
+             data.previousStatus is string &&
+             data.previousStatus in ['NONE', 'WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED'] &&
+             data.newStatus is string &&
+             data.newStatus in ['WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED'] &&
+             data.resolutionType is string &&
+             data.resolutionType in ['NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE'] &&
+             data.followUpNote is string &&
+             data.followUpNote.size() <= 500 &&
+             data.changedBy is string &&
+             data.changedBy.size() >= 1 &&
+             data.changedBy.size() <= 80;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'seededSampleData', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'seededSampleData', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'seededSampleData', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /returns/{returnId} {
+        allow get: if isOwner(userId) && isValidId(returnId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(returnId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'returnNumber', 'requestDateEpochDay', 'staffName',
+                           'returnType', 'partnerName', 'itemName', 'sku',
+                           'quantity', 'unit', 'unitPrice', 'totalValue',
+                           'reason', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'returnNumber', 'requestDateEpochDay', 'staffName',
+                           'returnType', 'partnerName', 'itemName', 'sku',
+                           'quantity', 'unit', 'unitPrice', 'totalValue',
+                           'reason', 'status', 'notes', 'photoBase64',
+                           'resolutionType', 'followUpNote', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidReturnItem(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(returnId) &&
+                         isValidReturnItem(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         (
+                           // Action: Quick status & follow-up update
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'resolutionType', 'followUpNote', 'updatedAt'
+                           ]) ||
+                           // Action: Full return entry edit
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'returnNumber', 'requestDateEpochDay', 'staffName',
+                             'returnType', 'partnerName', 'itemName', 'sku',
+                             'quantity', 'unit', 'unitPrice', 'totalValue',
+                             'reason', 'status', 'notes', 'photoBase64',
+                             'resolutionType', 'followUpNote', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(returnId);
+      }
+
+      match /return_history/{historyId} {
+        allow get: if isOwner(userId) && isValidId(historyId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(historyId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'returnId', 'returnNumber', 'previousStatus',
+                           'newStatus', 'resolutionType', 'followUpNote',
+                           'changedBy', 'changedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'returnId', 'returnNumber', 'previousStatus',
+                           'newStatus', 'resolutionType', 'followUpNote',
+                           'changedBy', 'changedAt'
+                         ]) &&
+                         incoming().changedAt is timestamp &&
+                         incoming().changedAt <= request.time &&
+                         isValidReturnHistory(incoming(), userId);
+
+        // Audit trail entries are append-only
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(historyId);
+      }
+    }
+  }
+}

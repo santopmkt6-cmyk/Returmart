@@ -1,0 +1,221 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Store user profile and initial sample-data seeding state.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Google user UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional display name of the signed-in user."
+        },
+        "seededSampleData": {
+          "type": "boolean",
+          "description": "Whether initial minimarket return sample records have been seeded once."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was created via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was last updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "seededSampleData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReturnItem": {
+      "title": "ReturnItem",
+      "description": "Product return record for a retail store or minimarket.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "returnNumber": {
+          "type": "string",
+          "description": "Auto-generated or custom return code (e.g., RTR-20261201-001)."
+        },
+        "requestDateEpochDay": {
+          "type": "integer",
+          "description": "Submission calendar date expressed as LocalDate.toEpochDay()."
+        },
+        "staffName": {
+          "type": "string",
+          "description": "Cashier or warehouse staff member who recorded the return."
+        },
+        "returnType": {
+          "type": "string",
+          "enum": ["SUPPLIER", "CUSTOMER"],
+          "description": "Return direction: to supplier or from customer."
+        },
+        "partnerName": {
+          "type": "string",
+          "description": "Supplier company name or customer name."
+        },
+        "itemName": {
+          "type": "string",
+          "description": "Returned product name."
+        },
+        "sku": {
+          "type": "string",
+          "description": "Product SKU or barcode."
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Returned item quantity (must be >= 1)."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Unit of measure (e.g., pcs, dus, pack, karton, botol)."
+        },
+        "unitPrice": {
+          "type": "integer",
+          "description": "Unit price in IDR (>= 0)."
+        },
+        "totalValue": {
+          "type": "integer",
+          "description": "Computed total return value in IDR (quantity * unitPrice)."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Return reason."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"],
+          "description": "Current workflow status of the return."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional additional notes."
+        },
+        "photoBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG proof photo encoded as Base64."
+        },
+        "resolutionType": {
+          "type": "string",
+          "enum": ["NONE", "REFUND", "EXCHANGE", "CREDIT_NOTE"],
+          "description": "Optional settlement method when completed."
+        },
+        "followUpNote": {
+          "type": "string",
+          "description": "Optional follow-up reference (delivery note, credit note, rejection reason)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "returnNumber",
+        "requestDateEpochDay",
+        "staffName",
+        "returnType",
+        "partnerName",
+        "itemName",
+        "sku",
+        "quantity",
+        "unit",
+        "unitPrice",
+        "totalValue",
+        "reason",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReturnStatusHistory": {
+      "title": "ReturnStatusHistory",
+      "description": "Audit log entry for return status transitions.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "returnId": {
+          "type": "string",
+          "description": "Parent ReturnItem document ID."
+        },
+        "returnNumber": {
+          "type": "string",
+          "description": "Return number snapshot for display and SQL export."
+        },
+        "previousStatus": {
+          "type": "string",
+          "enum": ["NONE", "WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"],
+          "description": "Previous status or NONE on initial creation."
+        },
+        "newStatus": {
+          "type": "string",
+          "enum": ["WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"],
+          "description": "New status after transition."
+        },
+        "resolutionType": {
+          "type": "string",
+          "enum": ["NONE", "REFUND", "EXCHANGE", "CREDIT_NOTE"],
+          "description": "Settlement method recorded at this transition."
+        },
+        "followUpNote": {
+          "type": "string",
+          "description": "Follow-up reference or note at this transition."
+        },
+        "changedBy": {
+          "type": "string",
+          "description": "Staff or cashier who performed the update."
+        },
+        "changedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the transition via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "returnId",
+        "returnNumber",
+        "previousStatus",
+        "newStatus",
+        "resolutionType",
+        "followUpNote",
+        "changedBy",
+        "changedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document tracking sample-data initialization."
+    },
+    "/users/{userId}/returns/{returnId}": {
+      "schema": { "$ref": "#/entities/ReturnItem" },
+      "description": "User-scoped retail product return records."
+    },
+    "/users/{userId}/return_history/{historyId}": {
+      "schema": { "$ref": "#/entities/ReturnStatusHistory" },
+      "description": "User-scoped audit history of return status changes."
+    }
+  }
+}

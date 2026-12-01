@@ -1,0 +1,6 @@
+{
+  "name": "ReturMart",
+  "description": "Aplikasi pencatatan dan pemantauan status retur barang toko dan minimarket dengan sinkronisasi cloud, ekspor CSV, dan cetak PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

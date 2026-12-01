@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">ReturMart</string>
+    <string name="app_subtitle">Catatan &amp; Pantau Retur Barang Toko</string>
+    <string name="auth_title">Kelola Retur Barang Lebih Rapi</string>
+    <string name="auth_description">Catat pengajuan retur ke supplier maupun retur pelanggan, pantau status verifikasi hingga potong nota, serta ekspor laporan CSV dan PDF.</string>
+    <string name="auth_sign_in_google">Masuk dengan Google</string>
+    <string name="auth_signing_in">Menghubungkan akun...</string>
+    <string name="auth_sign_out">Keluar</string>
+    <string name="search_placeholder">Cari no. retur, barang, SKU, supplier/pelanggan...</string>
+    <string name="action_add_return">Catat Retur Baru</string>
+    <string name="action_export_report">Ekspor &amp; Cetak</string>
+    <string name="action_reset_filter">Reset Filter</string>
+    <string name="empty_returns_title">Belum ada data retur</string>
+    <string name="empty_returns_desc">Tekan tombol Catat Retur Baru untuk menambahkan pengajuan retur barang pertama.</string>
+    <string name="empty_filter_title">Tidak ada hasil yang cocok</string>
+    <string name="empty_filter_desc">Coba ubah kata kunci pencarian atau filter status, jenis, dan rentang tanggal.</string>
+</resources>
