@@ -449,8 +449,7 @@ async function ensureUserInitializedAndSeedIfNeeded(user) {
 // Auth Handling
 getRedirectResult(auth).catch((err) => {
   if (err?.code) {
-    el.authError.textContent = `Gagal masuk dengan Google: ${err.message}`;
-    el.authError.classList.remove("hidden");
+    renderAuthError(err);
   }
 });
 
@@ -465,20 +464,87 @@ el.btnGoogleSignIn.addEventListener("click", async () => {
       await signInWithRedirect(auth, googleProvider);
       return;
     }
-    el.authError.textContent = mapAuthError(err);
-    el.authError.classList.remove("hidden");
+    renderAuthError(err);
   } finally {
     el.btnGoogleSignIn.disabled = false;
     el.btnGoogleSignInText.textContent = "Masuk dengan Google";
   }
 });
 
+async function copyTextSafe(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Lanjut ke fallback textarea
+    }
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+function renderAuthError(err) {
+  el.authError.classList.remove("hidden");
+  if (err?.code === "auth/unauthorized-domain") {
+    const host = window.location.hostname || window.location.host || "returmart.vercel.app";
+    const projectId = FIREBASE_CONFIG.projectId || "";
+    const consoleUrl = `https://console.firebase.google.com/project/${encodeURIComponent(projectId)}/authentication/settings`;
+
+    el.authError.innerHTML = `
+      <div class="auth-error-title">Domain belum diizinkan oleh Firebase Authentication</div>
+      <div class="domain-copy-row">
+        <span class="domain-copy-value">${escapeHtml(host)}</span>
+        <button id="btn-copy-domain" type="button" class="btn-copy-domain">Salin Domain</button>
+      </div>
+      <ol class="auth-error-steps">
+        <li>Klik tombol <strong>Buka Pengaturan Firebase</strong> di bawah.</li>
+        <li>Pilih tab <strong>Authorized domains</strong> lalu klik <strong>Add domain</strong>.</li>
+        <li>Tempel <code>${escapeHtml(host)}</code> lalu klik <strong>Add</strong>.</li>
+        <li>Kembali ke halaman ini lalu klik <strong>Masuk dengan Google</strong> lagi.</li>
+      </ol>
+      <a class="auth-console-link" href="${escapeHtml(consoleUrl)}" target="_blank" rel="noopener noreferrer">
+        Buka Pengaturan Firebase (${escapeHtml(projectId)})
+      </a>
+    `;
+
+    const copyBtn = document.getElementById("btn-copy-domain");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        const copied = await copyTextSafe(host);
+        if (copied) {
+          copyBtn.textContent = "Tersalin ✓";
+          showToast(`Domain ${host} berhasil disalin.`, "success");
+          setTimeout(() => {
+            if (copyBtn.isConnected) copyBtn.textContent = "Salin Domain";
+          }, 2200);
+        } else {
+          showToast("Silakan salin nama domain secara manual.", "error");
+        }
+      });
+    }
+    return;
+  }
+
+  el.authError.textContent = mapAuthError(err);
+}
+
 function mapAuthError(err) {
   if (err?.code === "auth/popup-closed-by-user") {
     return "Jendela masuk Google ditutup sebelum selesai.";
-  }
-  if (err?.code === "auth/unauthorized-domain") {
-    return `Domain (${window.location.hostname}) belum didaftarkan di Firebase Console > Authentication > Settings > Authorized domains.`;
   }
   return err?.message || "Gagal masuk dengan akun Google.";
 }
