@@ -10,15 +10,21 @@ import com.example.data.ReturnRepository
 import com.example.data.ReturnStatus
 import com.example.data.ReturnStatusHistory
 import com.example.data.ReturnType
+import com.example.data.StoreConstants
+import com.example.data.StoreInitResult
+import com.example.data.StoreWorkspace
 import com.example.util.DateUtil
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -28,6 +34,19 @@ sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>
     data class Error(val message: String) : UiState<Nothing>
+}
+
+sealed interface StoreAccessState {
+    data object Loading : StoreAccessState
+    data class Authorized(
+        val store: StoreWorkspace,
+        val isAdmin: Boolean
+    ) : StoreAccessState
+    data class AccessDenied(
+        val userEmail: String,
+        val adminEmail: String = StoreConstants.ADMIN_EMAIL
+    ) : StoreAccessState
+    data class Error(val message: String) : StoreAccessState
 }
 
 data class ReturnFilterState(
@@ -57,77 +76,146 @@ data class ReturnSummaryMetrics(
 )
 
 data class ReturDashboardUiState(
+    val storeAccessState: StoreAccessState = StoreAccessState.Loading,
+    val storeWorkspace: StoreWorkspace? = null,
+    val isAdmin: Boolean = false,
+    val allowedEmails: List<String> = emptyList(),
     val returnsUiState: UiState<List<ReturnItem>> = UiState.Loading,
     val allItems: List<ReturnItem> = emptyList(),
     val allHistory: List<ReturnStatusHistory> = emptyList(),
     val filteredItems: List<ReturnItem> = emptyList(),
     val metrics: ReturnSummaryMetrics = ReturnSummaryMetrics(),
     val filter: ReturnFilterState = ReturnFilterState(),
-    val isSubmitting: Boolean = false
+    val isSubmitting: Boolean = false,
+    val isManagingTeam: Boolean = false
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ReturViewModel(
     private val repository: ReturnRepository,
     val currentUserId: String,
+    val currentUserEmail: String,
     val currentUserName: String
 ) : ViewModel() {
 
+    private val currentEmailLower = currentUserEmail.trim().lowercase()
+    private val _accessState = MutableStateFlow<StoreAccessState>(StoreAccessState.Loading)
     private val _filterState = MutableStateFlow(ReturnFilterState())
     private val _isSubmitting = MutableStateFlow(false)
+    private val _isManagingTeam = MutableStateFlow(false)
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
-    private val rawReturnsState: StateFlow<UiState<List<ReturnItem>>> =
-        repository.observeReturns(currentUserId)
-            .map<List<ReturnItem>, UiState<List<ReturnItem>>> { items -> UiState.Success(items) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing returns", rootError)
-                emit(UiState.Error(rootError.localizedMessage ?: "Gagal memuat data retur."))
+    private val liveStoreWorkspace: StateFlow<StoreWorkspace?> = _accessState
+        .flatMapLatest { access ->
+            if (access is StoreAccessState.Authorized) {
+                repository.observeStoreWorkspace()
+            } else {
+                flowOf(null)
             }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = UiState.Loading
-            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
 
-    private val rawHistoryState: StateFlow<List<ReturnStatusHistory>> =
-        repository.observeAllReturnHistory(currentUserId)
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                Log.w(TAG, "Error observing return history", firestoreError ?: error)
-                emit(emptyList())
+    private val rawReturnsState: StateFlow<UiState<List<ReturnItem>>> = _accessState
+        .flatMapLatest { access ->
+            if (access is StoreAccessState.Authorized && currentEmailLower.isNotBlank()) {
+                repository.observeReturns(currentEmailLower)
+                    .map<List<ReturnItem>, UiState<List<ReturnItem>>> { items -> UiState.Success(items) }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing returns", rootError)
+                        emit(UiState.Error(rootError.localizedMessage ?: "Gagal memuat data retur."))
+                    }
+            } else {
+                flowOf(UiState.Loading)
             }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-                initialValue = emptyList()
-            )
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    private val rawHistoryState: StateFlow<List<ReturnStatusHistory>> = _accessState
+        .flatMapLatest { access ->
+            if (access is StoreAccessState.Authorized && currentEmailLower.isNotBlank()) {
+                repository.observeAllReturnHistory(currentEmailLower)
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        Log.w(TAG, "Error observing return history", firestoreError ?: error)
+                        emit(emptyList())
+                    }
+            } else {
+                flowOf(emptyList())
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    private data class CoreSnapshot(
+        val access: StoreAccessState,
+        val liveStore: StoreWorkspace?,
+        val returnsState: UiState<List<ReturnItem>>,
+        val historyList: List<ReturnStatusHistory>
+    )
+
+    private val coreSnapshotFlow = combine(
+        _accessState,
+        liveStoreWorkspace,
+        rawReturnsState,
+        rawHistoryState
+    ) { access, liveStore, returnsState, historyList ->
+        CoreSnapshot(access, liveStore, returnsState, historyList)
+    }
 
     val dashboardState: StateFlow<ReturDashboardUiState> = combine(
-        rawReturnsState,
-        rawHistoryState,
+        coreSnapshotFlow,
         _filterState,
-        _isSubmitting
-    ) { returnsState, historyList, filter, submitting ->
-        val allItems = (returnsState as? UiState.Success)?.data ?: emptyList()
+        _isSubmitting,
+        _isManagingTeam
+    ) { core, filter, submitting, managingTeam ->
+        val activeStore = core.liveStore ?: (core.access as? StoreAccessState.Authorized)?.store
+        val isAdmin = (core.access as? StoreAccessState.Authorized)?.isAdmin == true
+        val effectiveAccess = if (
+            core.access is StoreAccessState.Authorized &&
+            !isAdmin &&
+            core.liveStore != null &&
+            currentEmailLower !in core.liveStore.allowedEmails.map { it.trim().lowercase() }
+        ) {
+            StoreAccessState.AccessDenied(currentEmailLower)
+        } else {
+            core.access
+        }
+        val allItems = (core.returnsState as? UiState.Success)?.data ?: emptyList()
         val metrics = computeMetrics(allItems)
         val filtered = applyFilters(allItems, filter)
         ReturDashboardUiState(
-            returnsUiState = returnsState,
+            storeAccessState = effectiveAccess,
+            storeWorkspace = activeStore,
+            isAdmin = isAdmin,
+            allowedEmails = activeStore?.allowedEmails.orEmpty(),
+            returnsUiState = core.returnsState,
             allItems = allItems,
-            allHistory = historyList,
+            allHistory = core.historyList,
             filteredItems = filtered,
             metrics = metrics,
             filter = filter,
-            isSubmitting = submitting
+            isSubmitting = submitting,
+            isManagingTeam = managingTeam
         )
     }.stateIn(
         scope = viewModelScope,
@@ -136,17 +224,71 @@ class ReturViewModel(
     )
 
     init {
+        refreshStoreAccess()
+    }
+
+    fun refreshStoreAccess() {
         viewModelScope.launch {
-            val seedResult = repository.ensureUserInitializedAndSeedIfNeeded(
+            _accessState.value = StoreAccessState.Loading
+            val result = repository.ensureMainStoreAndMigrateIfNeeded(
                 userId = currentUserId,
+                userEmail = currentUserEmail,
                 displayName = currentUserName
             )
-            seedResult.onSuccess { seeded ->
-                if (seeded) {
-                    _snackbarMessage.value = "Contoh data retur minimarket berhasil dimuat."
+            result.onSuccess { initResult ->
+                when (initResult) {
+                    is StoreInitResult.Authorized -> {
+                        _accessState.value = StoreAccessState.Authorized(
+                            store = initResult.store,
+                            isAdmin = initResult.isAdmin
+                        )
+                        if (initResult.migratedCount > 0) {
+                            _snackbarMessage.value =
+                                "${initResult.migratedCount} data retur lama berhasil disalin ke Toko Utama."
+                        } else if (initResult.seededSamples) {
+                            _snackbarMessage.value = "Contoh data retur minimarket berhasil dimuat ke Toko Utama."
+                        }
+                    }
+
+                    is StoreInitResult.AccessDenied -> {
+                        _accessState.value = StoreAccessState.AccessDenied(
+                            userEmail = initResult.userEmail,
+                            adminEmail = initResult.adminEmail
+                        )
+                    }
                 }
             }.onFailure { err ->
-                Log.w(TAG, "Initial seed check skipped: ${err.message}")
+                Log.w(TAG, "Store init failed", err)
+                _accessState.value = StoreAccessState.Error(
+                    err.localizedMessage ?: "Gagal terhubung ke Toko Utama."
+                )
+            }
+        }
+    }
+
+    fun addStoreMemberEmail(rawEmail: String, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isManagingTeam.value = true
+            val result = repository.addStoreMemberEmail(rawEmail)
+            _isManagingTeam.value = false
+            result.onSuccess {
+                _snackbarMessage.value = "Email ${rawEmail.trim().lowercase()} ditambahkan ke Toko Utama."
+                onSuccess()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal menambahkan email kasir."
+            }
+        }
+    }
+
+    fun removeStoreMemberEmail(rawEmail: String) {
+        viewModelScope.launch {
+            _isManagingTeam.value = true
+            val result = repository.removeStoreMemberEmail(rawEmail)
+            _isManagingTeam.value = false
+            result.onSuccess {
+                _snackbarMessage.value = "Akses ${rawEmail.trim().lowercase()} dicabut dari Toko Utama."
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal mencabut akses kasir."
             }
         }
     }

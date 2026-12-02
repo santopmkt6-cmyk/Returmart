@@ -3,13 +3,14 @@ package com.example.data
 import android.content.Context
 import com.example.R
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +19,26 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+sealed interface StoreInitResult {
+    data class Authorized(
+        val store: StoreWorkspace,
+        val isAdmin: Boolean,
+        val migratedCount: Int = 0,
+        val seededSamples: Boolean = false
+    ) : StoreInitResult
+
+    data class AccessDenied(
+        val userEmail: String,
+        val adminEmail: String = StoreConstants.ADMIN_EMAIL
+    ) : StoreInitResult
+}
+
+private sealed interface BatchWriteOp {
+    data class SetOp(val ref: DocumentReference, val data: Map<String, Any>) : BatchWriteOp
+    data class UpdateOp(val ref: DocumentReference, val data: Map<String, Any>) : BatchWriteOp
+    data class DeleteOp(val ref: DocumentReference) : BatchWriteOp
+}
 
 class ReturnRepository(
     private val db: FirebaseFirestore,
@@ -33,23 +54,71 @@ class ReturnRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("Pengguna harus masuk dengan Google sebelum mengakses Firestore.")
 
-    private fun returnsCollection(uid: String) =
+    private fun currentEmailLower(): String =
+        (auth.currentUser?.email ?: "").trim().lowercase()
+
+    private fun storeDocRef(storeId: String = StoreConstants.MAIN_STORE_ID): DocumentReference =
+        db.collection("stores").document(storeId)
+
+    private fun storeReturnsCollection(storeId: String = StoreConstants.MAIN_STORE_ID) =
+        storeDocRef(storeId).collection("returns")
+
+    private fun storeHistoryCollection(storeId: String = StoreConstants.MAIN_STORE_ID) =
+        storeDocRef(storeId).collection("return_history")
+
+    private fun legacyReturnsCollection(uid: String) =
         db.collection("users").document(uid).collection("returns")
 
-    private fun historyCollection(uid: String) =
+    private fun legacyHistoryCollection(uid: String) =
         db.collection("users").document(uid).collection("return_history")
 
-    fun observeReturns(userId: String): Flow<List<ReturnItem>> = flow {
-        require(userId.isNotBlank()) { "User ID tidak boleh kosong" }
-        val path = "users/$userId/returns"
+    fun observeStoreWorkspace(
+        storeId: String = StoreConstants.MAIN_STORE_ID
+    ): Flow<StoreWorkspace?> = flow {
+        val path = "stores/$storeId"
         emitAll(
-            returnsCollection(userId)
-                .orderBy("requestDateEpochDay", Query.Direction.DESCENDING)
+            storeDocRef(storeId)
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) null
+                    else snapshot.toObject(StoreWorkspace::class.java)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        emit(null)
+                        return@catch
+                    }
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser != null) {
+                        handleFirestoreError(exceptionToLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeReturns(
+        userEmailLower: String,
+        storeId: String = StoreConstants.MAIN_STORE_ID
+    ): Flow<List<ReturnItem>> = flow {
+        require(userEmailLower.isNotBlank()) { "Email Google tidak tersedia." }
+        val normalized = userEmailLower.trim().lowercase()
+        val path = "stores/$storeId/returns"
+        emitAll(
+            storeReturnsCollection(storeId)
+                .whereArrayContains("allowedEmails", normalized)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         ReturnItem::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<ReturnItem> { it.requestDateEpochDay }
+                            .thenByDescending { it.returnNumber }
                     )
                 }
                 .catch { error ->
@@ -58,7 +127,7 @@ class ReturnRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                    if (exceptionToLog != null && auth.currentUser != null) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                     }
                     throw error
@@ -66,18 +135,22 @@ class ReturnRepository(
         )
     }
 
-    fun observeAllReturnHistory(userId: String): Flow<List<ReturnStatusHistory>> = flow {
-        require(userId.isNotBlank()) { "User ID tidak boleh kosong" }
-        val path = "users/$userId/return_history"
+    fun observeAllReturnHistory(
+        userEmailLower: String,
+        storeId: String = StoreConstants.MAIN_STORE_ID
+    ): Flow<List<ReturnStatusHistory>> = flow {
+        require(userEmailLower.isNotBlank()) { "Email Google tidak tersedia." }
+        val normalized = userEmailLower.trim().lowercase()
+        val path = "stores/$storeId/return_history"
         emitAll(
-            historyCollection(userId)
-                .orderBy("changedAt", Query.Direction.DESCENDING)
+            storeHistoryCollection(storeId)
+                .whereArrayContains("allowedEmails", normalized)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         ReturnStatusHistory::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    ).sortedByDescending { it.changedAt?.seconds ?: 0L }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -85,7 +158,7 @@ class ReturnRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                    if (exceptionToLog != null && auth.currentUser != null) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                     }
                     throw error
@@ -93,77 +166,339 @@ class ReturnRepository(
         )
     }
 
-    suspend fun ensureUserInitializedAndSeedIfNeeded(
+    suspend fun ensureMainStoreAndMigrateIfNeeded(
         userId: String,
+        userEmail: String?,
         displayName: String?
-    ): Result<Boolean> {
-        val userDocPath = "users/$userId"
+    ): Result<StoreInitResult> {
+        val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Sesi akun berubah saat inisialisasi." }
-            val userDocRef = db.collection("users").document(uid)
-            val snapshot = userDocRef.get().await()
-            val alreadySeeded = snapshot.exists() && (snapshot.getBoolean("seededSampleData") == true)
-            if (alreadySeeded) {
-                return Result.success(false)
+            val emailLower = (userEmail ?: auth.currentUser?.email ?: "").trim().lowercase()
+            if (emailLower.isBlank()) {
+                return Result.success(StoreInitResult.AccessDenied(""))
             }
 
-            val existingReturns = returnsCollection(uid).limit(1).get().await()
-            val safeDisplayName = (displayName ?: "").trim().take(100)
+            val isAdmin = emailLower == StoreConstants.ADMIN_EMAIL
+            val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
 
-            if (!snapshot.exists()) {
-                val profilePayload = mapOf(
-                    "userId" to uid,
-                    "displayName" to safeDisplayName,
-                    "seededSampleData" to true,
+            if (!isAdmin) {
+                return try {
+                    val snapshot = storeRef.get().await()
+                    val workspace = snapshot.toObject(StoreWorkspace::class.java)
+                    val allowed = workspace?.allowedEmails?.map { it.trim().lowercase() }.orEmpty()
+                    if (!snapshot.exists() || workspace == null || emailLower !in allowed) {
+                        Result.success(StoreInitResult.AccessDenied(emailLower))
+                    } else {
+                        Result.success(StoreInitResult.Authorized(store = workspace, isAdmin = false))
+                    }
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        Result.success(StoreInitResult.AccessDenied(emailLower))
+                    } else {
+                        throw e
+                    }
+                }
+            }
+
+            // Admin bootstrap + legacy migration
+            val safeDisplayName = (displayName ?: "").trim().take(100)
+            var snapshot = storeRef.get().await()
+            var workspace = if (!snapshot.exists()) {
+                val initialMembers = listOf(StoreConstants.ADMIN_EMAIL)
+                val initialPayload = mapOf(
+                    "storeId" to StoreConstants.MAIN_STORE_ID,
+                    "storeName" to StoreConstants.MAIN_STORE_NAME,
+                    "ownerUid" to uid,
+                    "ownerEmail" to StoreConstants.ADMIN_EMAIL,
+                    "allowedEmails" to initialMembers,
+                    "migratedLegacyReturns" to false,
+                    "seededSampleData" to false,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                userDocRef.set(profilePayload).await()
+                )
+                storeRef.set(initialPayload).await()
+                snapshot = storeRef.get().await()
+                snapshot.toObject(StoreWorkspace::class.java) ?: StoreWorkspace(
+                    id = StoreConstants.MAIN_STORE_ID,
+                    storeId = StoreConstants.MAIN_STORE_ID,
+                    storeName = StoreConstants.MAIN_STORE_NAME,
+                    ownerUid = uid,
+                    ownerEmail = StoreConstants.ADMIN_EMAIL,
+                    allowedEmails = initialMembers
+                )
             } else {
-                userDocRef.update(
+                snapshot.toObject(StoreWorkspace::class.java) ?: StoreWorkspace(
+                    id = StoreConstants.MAIN_STORE_ID,
+                    storeId = StoreConstants.MAIN_STORE_ID,
+                    storeName = StoreConstants.MAIN_STORE_NAME,
+                    ownerUid = uid,
+                    ownerEmail = StoreConstants.ADMIN_EMAIL,
+                    allowedEmails = listOf(StoreConstants.ADMIN_EMAIL)
+                )
+            }
+
+            val normalizedAllowed = normalizeAllowedEmails(workspace.allowedEmails)
+            var migratedCount = 0
+            var seededSamples = false
+
+            if (!workspace.migratedLegacyReturns) {
+                val existingStoreReturns = storeReturnsCollection()
+                    .whereArrayContains("allowedEmails", StoreConstants.ADMIN_EMAIL)
+                    .limit(1)
+                    .get()
+                    .await()
+
+                val legacyReturns = legacyReturnsCollection(uid).get().await()
+                val legacyHistory = legacyHistoryCollection(uid).get().await()
+
+                if (!legacyReturns.isEmpty && existingStoreReturns.isEmpty) {
+                    val ops = mutableListOf<BatchWriteOp>()
+                    legacyReturns.documents.forEach { oldDoc ->
+                        val parsed = oldDoc.toObject(ReturnItem::class.java)
+                        if (parsed != null && parsed.returnNumber.isNotBlank()) {
+                            val payload = buildMigratedReturnPayload(
+                                uid = uid,
+                                item = parsed,
+                                oldCreatedAt = oldDoc.getTimestamp("createdAt"),
+                                ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                allowedEmails = normalizedAllowed
+                            )
+                            ops.add(
+                                BatchWriteOp.SetOp(
+                                    storeReturnsCollection().document(oldDoc.id),
+                                    payload
+                                )
+                            )
+                            migratedCount++
+                        }
+                    }
+                    legacyHistory.documents.forEach { oldHistDoc ->
+                        val parsedHist = oldHistDoc.toObject(ReturnStatusHistory::class.java)
+                        if (parsedHist != null && parsedHist.returnId.isNotBlank()) {
+                            val payload = buildMigratedHistoryPayload(
+                                uid = uid,
+                                history = parsedHist,
+                                oldChangedAt = oldHistDoc.getTimestamp("changedAt"),
+                                ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                allowedEmails = normalizedAllowed
+                            )
+                            ops.add(
+                                BatchWriteOp.SetOp(
+                                    storeHistoryCollection().document(oldHistDoc.id),
+                                    payload
+                                )
+                            )
+                        }
+                    }
+                    commitChunkedOps(ops)
+                } else if (existingStoreReturns.isEmpty && !workspace.seededSampleData) {
+                    val ops = mutableListOf<BatchWriteOp>()
+                    val samples = ReturnPresets.createSampleReturns(
+                        userId = uid,
+                        defaultStaffName = safeDisplayName,
+                        ownerEmail = StoreConstants.ADMIN_EMAIL,
+                        allowedEmails = normalizedAllowed
+                    )
+                    samples.forEach { sample ->
+                        val docRef = storeReturnsCollection().document()
+                        ops.add(
+                            BatchWriteOp.SetOp(
+                                docRef,
+                                buildCreatePayload(
+                                    uid = uid,
+                                    item = sample,
+                                    ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                    allowedEmails = normalizedAllowed
+                                )
+                            )
+                        )
+                        ReturnPresets.buildSampleHistoryEntries(
+                            userId = uid,
+                            returnId = docRef.id,
+                            sample = sample,
+                            ownerEmail = StoreConstants.ADMIN_EMAIL,
+                            allowedEmails = normalizedAllowed
+                        ).forEach { hist ->
+                            val histRef = storeHistoryCollection().document()
+                            ops.add(
+                                BatchWriteOp.SetOp(
+                                    histRef,
+                                    buildHistoryPayload(
+                                        uid = uid,
+                                        history = hist,
+                                        ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                        allowedEmails = normalizedAllowed
+                                    )
+                                )
+                            )
+                        }
+                    }
+                    commitChunkedOps(ops)
+                    seededSamples = true
+                }
+
+                storeRef.update(
                     mapOf(
+                        "allowedEmails" to normalizedAllowed,
+                        "migratedLegacyReturns" to true,
                         "seededSampleData" to true,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+
+                workspace = workspace.copy(
+                    allowedEmails = normalizedAllowed,
+                    migratedLegacyReturns = true,
+                    seededSampleData = true
+                )
             }
 
-            if (existingReturns.isEmpty) {
-                val samples = ReturnPresets.createSampleReturns(uid, safeDisplayName)
-                val batch = db.batch()
-                samples.forEach { sample ->
-                    val docRef = returnsCollection(uid).document()
-                    batch.set(docRef, buildCreatePayload(uid, sample))
-                    ReturnPresets.buildSampleHistoryEntries(uid, docRef.id, sample).forEach { hist ->
-                        val histRef = historyCollection(uid).document()
-                        batch.set(histRef, buildHistoryPayload(uid, hist))
-                    }
-                }
-                batch.commit().await()
-                Result.success(true)
-            } else {
-                Result.success(false)
-            }
+            Result.success(
+                StoreInitResult.Authorized(
+                    store = workspace,
+                    isAdmin = true,
+                    migratedCount = migratedCount,
+                    seededSamples = seededSamples
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, userDocPath)
+            handleFirestoreError(e, OperationType.WRITE, storePath)
             Result.failure(e)
         }
     }
 
+    suspend fun addStoreMemberEmail(rawEmail: String): Result<List<String>> {
+        val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
+        return try {
+            requireUserId()
+            check(currentEmailLower() == StoreConstants.ADMIN_EMAIL) {
+                "Hanya Admin Toko Utama yang dapat menambah anggota."
+            }
+            val normalized = rawEmail.trim().lowercase()
+            require(EMAIL_REGEX.matches(normalized)) {
+                "Format email Google tidak valid."
+            }
+
+            val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
+            val snapshot = storeRef.get().await()
+            val workspace = snapshot.toObject(StoreWorkspace::class.java)
+                ?: throw IllegalStateException("Ruang kerja Toko Utama belum diinisialisasi.")
+            val currentList = normalizeAllowedEmails(workspace.allowedEmails)
+            require(normalized !in currentList) { "Email $normalized sudah terdaftar." }
+            require(currentList.size < StoreConstants.MAX_ALLOWED_MEMBERS) {
+                "Maksimal ${StoreConstants.MAX_ALLOWED_MEMBERS} anggota kasir/staf."
+            }
+
+            val updatedList = currentList + normalized
+            syncAllowedEmailsEverywhere(updatedList)
+            Result.success(updatedList)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, storePath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeStoreMemberEmail(rawEmail: String): Result<List<String>> {
+        val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
+        return try {
+            requireUserId()
+            check(currentEmailLower() == StoreConstants.ADMIN_EMAIL) {
+                "Hanya Admin Toko Utama yang dapat mencabut akses anggota."
+            }
+            val normalized = rawEmail.trim().lowercase()
+            require(normalized != StoreConstants.ADMIN_EMAIL) {
+                "Akun Admin Toko Utama tidak dapat dihapus."
+            }
+
+            val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
+            val snapshot = storeRef.get().await()
+            val workspace = snapshot.toObject(StoreWorkspace::class.java)
+                ?: throw IllegalStateException("Ruang kerja Toko Utama belum diinisialisasi.")
+            val currentList = normalizeAllowedEmails(workspace.allowedEmails)
+            val updatedList = currentList.filterNot { it == normalized }
+            syncAllowedEmailsEverywhere(updatedList)
+            Result.success(updatedList)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, storePath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun syncAllowedEmailsEverywhere(updatedAllowed: List<String>) {
+        val normalized = normalizeAllowedEmails(updatedAllowed)
+        // Update store doc FIRST so security rules' get() sees the latest list
+        storeDocRef(StoreConstants.MAIN_STORE_ID).update(
+            mapOf(
+                "allowedEmails" to normalized,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        val returnsSnap = storeReturnsCollection()
+            .whereArrayContains("allowedEmails", StoreConstants.ADMIN_EMAIL)
+            .get()
+            .await()
+        val historySnap = storeHistoryCollection()
+            .whereArrayContains("allowedEmails", StoreConstants.ADMIN_EMAIL)
+            .get()
+            .await()
+
+        val ops = mutableListOf<BatchWriteOp>()
+        returnsSnap.documents.forEach { doc ->
+            ops.add(
+                BatchWriteOp.UpdateOp(
+                    doc.reference,
+                    mapOf(
+                        "allowedEmails" to normalized,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            )
+        }
+        historySnap.documents.forEach { doc ->
+            ops.add(
+                BatchWriteOp.UpdateOp(
+                    doc.reference,
+                    mapOf("allowedEmails" to normalized)
+                )
+            )
+        }
+        commitChunkedOps(ops)
+    }
+
+    private suspend fun fetchActiveStoreMembership(): Pair<String, List<String>> {
+        val snapshot = storeDocRef(StoreConstants.MAIN_STORE_ID).get().await()
+        val workspace = snapshot.toObject(StoreWorkspace::class.java)
+            ?: throw IllegalStateException("Ruang kerja Toko Utama tidak ditemukan.")
+        val ownerEmail = workspace.ownerEmail.trim().lowercase().ifBlank { StoreConstants.ADMIN_EMAIL }
+        val allowed = normalizeAllowedEmails(workspace.allowedEmails)
+        val caller = currentEmailLower()
+        require(caller in allowed) { "Akun Anda belum terdaftar di Toko Utama." }
+        return ownerEmail to allowed
+    }
+
     suspend fun addReturnItem(item: ReturnItem): Result<Unit> {
-        val uidPreview = auth.currentUser?.uid ?: "unauthenticated"
-        var docPath = "users/$uidPreview/returns"
+        var docPath = "stores/${StoreConstants.MAIN_STORE_ID}/returns"
         return try {
             val uid = requireUserId()
             validateReturnItemInput(item)
-            val docRef = returnsCollection(uid).document()
+            val (ownerEmail, allowedEmails) = fetchActiveStoreMembership()
+
+            val docRef = storeReturnsCollection().document()
             docPath = docRef.path
-            val histRef = historyCollection(uid).document()
+            val histRef = storeHistoryCollection().document()
             val initialHist = ReturnStatusHistory(
                 userId = uid,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnId = docRef.id,
                 returnNumber = item.returnNumber.trim().take(40),
                 previousStatus = "NONE",
@@ -174,8 +509,8 @@ class ReturnRepository(
             )
 
             val batch = db.batch()
-            batch.set(docRef, buildCreatePayload(uid, item))
-            batch.set(histRef, buildHistoryPayload(uid, initialHist))
+            batch.set(docRef, buildCreatePayload(uid, item, ownerEmail, allowedEmails))
+            batch.set(histRef, buildHistoryPayload(uid, initialHist, ownerEmail, allowedEmails))
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -191,13 +526,14 @@ class ReturnRepository(
         previousStatus: ReturnStatus? = null,
         changedBy: String? = null
     ): Result<Unit> {
-        val uidPreview = auth.currentUser?.uid ?: "unauthenticated"
-        var docPath = "users/$uidPreview/returns/${item.id}"
+        var docPath = "stores/${StoreConstants.MAIN_STORE_ID}/returns/${item.id}"
         return try {
             val uid = requireUserId()
             require(item.id.isNotBlank()) { "ID dokumen retur tidak valid." }
             validateReturnItemInput(item)
-            val docRef = returnsCollection(uid).document(item.id)
+            val (ownerEmail, allowedEmails) = fetchActiveStoreMembership()
+
+            val docRef = storeReturnsCollection().document(item.id)
             docPath = docRef.path
             val total = item.quantity * item.unitPrice
             val updatePayload = mapOf(
@@ -223,9 +559,11 @@ class ReturnRepository(
             val batch = db.batch()
             batch.update(docRef, updatePayload)
             if (previousStatus != null && previousStatus != item.safeStatus()) {
-                val histRef = historyCollection(uid).document()
+                val histRef = storeHistoryCollection().document()
                 val entry = ReturnStatusHistory(
                     userId = uid,
+                    ownerEmail = ownerEmail,
+                    allowedEmails = allowedEmails,
                     returnId = item.id,
                     returnNumber = item.returnNumber.trim().take(40),
                     previousStatus = previousStatus.name,
@@ -234,7 +572,7 @@ class ReturnRepository(
                     followUpNote = item.followUpNote.trim().take(500),
                     changedBy = (changedBy ?: item.staffName).trim().ifBlank { "Kasir Toko" }.take(80)
                 )
-                batch.set(histRef, buildHistoryPayload(uid, entry))
+                batch.set(histRef, buildHistoryPayload(uid, entry, ownerEmail, allowedEmails))
             }
             batch.commit().await()
             Result.success(Unit)
@@ -253,18 +591,21 @@ class ReturnRepository(
         followUpNote: String,
         changedBy: String
     ): Result<Unit> {
-        val uidPreview = auth.currentUser?.uid ?: "unauthenticated"
-        var docPath = "users/$uidPreview/returns/${item.id}"
+        var docPath = "stores/${StoreConstants.MAIN_STORE_ID}/returns/${item.id}"
         return try {
             val uid = requireUserId()
             require(item.id.isNotBlank()) { "ID dokumen retur tidak valid." }
-            val docRef = returnsCollection(uid).document(item.id)
+            val (ownerEmail, allowedEmails) = fetchActiveStoreMembership()
+
+            val docRef = storeReturnsCollection().document(item.id)
             docPath = docRef.path
             val trimmedNote = followUpNote.trim().take(500)
             val safeActor = changedBy.trim().ifBlank { item.staffName }.ifBlank { "Kasir Toko" }.take(80)
-            val histRef = historyCollection(uid).document()
+            val histRef = storeHistoryCollection().document()
             val histEntry = ReturnStatusHistory(
                 userId = uid,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnId = item.id,
                 returnNumber = item.returnNumber.trim().take(40),
                 previousStatus = item.safeStatus().name,
@@ -284,7 +625,7 @@ class ReturnRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.set(histRef, buildHistoryPayload(uid, histEntry))
+            batch.set(histRef, buildHistoryPayload(uid, histEntry, ownerEmail, allowedEmails))
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -296,30 +637,63 @@ class ReturnRepository(
     }
 
     suspend fun deleteReturnItem(returnId: String): Result<Unit> {
-        val uidPreview = auth.currentUser?.uid ?: "unauthenticated"
-        var docPath = "users/$uidPreview/returns/$returnId"
+        var docPath = "stores/${StoreConstants.MAIN_STORE_ID}/returns/$returnId"
         return try {
-            val uid = requireUserId()
+            requireUserId()
+            val callerEmail = currentEmailLower()
+            check(callerEmail == StoreConstants.ADMIN_EMAIL) {
+                "Hanya Admin Toko Utama yang diizinkan menghapus data retur."
+            }
             require(returnId.isNotBlank()) { "ID dokumen retur tidak valid." }
-            val docRef = returnsCollection(uid).document(returnId)
+            val docRef = storeReturnsCollection().document(returnId)
             docPath = docRef.path
-            val matchingHistory = historyCollection(uid)
-                .whereEqualTo("returnId", returnId)
+
+            // Query using array-contains on allowedEmails (index-free) then filter returnId in memory
+            val allHistorySnap = storeHistoryCollection()
+                .whereArrayContains("allowedEmails", callerEmail)
                 .get()
                 .await()
 
-            val batch = db.batch()
-            batch.delete(docRef)
-            matchingHistory.documents.forEach { histDoc ->
-                batch.delete(histDoc.reference)
-            }
-            batch.commit().await()
+            val ops = mutableListOf<BatchWriteOp>()
+            ops.add(BatchWriteOp.DeleteOp(docRef))
+            allHistorySnap.documents
+                .filter { it.getString("returnId") == returnId }
+                .forEach { histDoc -> ops.add(BatchWriteOp.DeleteOp(histDoc.reference)) }
+
+            commitChunkedOps(ops)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun commitChunkedOps(ops: List<BatchWriteOp>) {
+        if (ops.isEmpty()) return
+        ops.chunked(BATCH_CHUNK_SIZE).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { op ->
+                when (op) {
+                    is BatchWriteOp.SetOp -> batch.set(op.ref, op.data)
+                    is BatchWriteOp.UpdateOp -> batch.update(op.ref, op.data)
+                    is BatchWriteOp.DeleteOp -> batch.delete(op.ref)
+                }
+            }
+            batch.commit().await()
+        }
+    }
+
+    private fun normalizeAllowedEmails(rawList: List<String>): List<String> {
+        val cleaned = rawList
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        return if (StoreConstants.ADMIN_EMAIL in cleaned) {
+            cleaned.take(StoreConstants.MAX_ALLOWED_MEMBERS)
+        } else {
+            (listOf(StoreConstants.ADMIN_EMAIL) + cleaned).take(StoreConstants.MAX_ALLOWED_MEMBERS)
         }
     }
 
@@ -337,10 +711,17 @@ class ReturnRepository(
         require(item.photoBase64.length <= 250000) { "Ukuran foto bukti melebihi batas." }
     }
 
-    private fun buildCreatePayload(uid: String, item: ReturnItem): Map<String, Any> {
+    private fun buildCreatePayload(
+        uid: String,
+        item: ReturnItem,
+        ownerEmail: String,
+        allowedEmails: List<String>
+    ): Map<String, Any> {
         val total = item.quantity * item.unitPrice
         return mapOf(
             "userId" to uid,
+            "ownerEmail" to ownerEmail,
+            "allowedEmails" to allowedEmails,
             "returnNumber" to item.returnNumber.trim().take(40),
             "requestDateEpochDay" to item.requestDateEpochDay,
             "staffName" to item.staffName.trim().take(80),
@@ -363,9 +744,57 @@ class ReturnRepository(
         )
     }
 
-    private fun buildHistoryPayload(uid: String, history: ReturnStatusHistory): Map<String, Any> {
+    private fun buildMigratedReturnPayload(
+        uid: String,
+        item: ReturnItem,
+        oldCreatedAt: Timestamp?,
+        ownerEmail: String,
+        allowedEmails: List<String>
+    ): Map<String, Any> {
+        val safeQty = item.quantity.coerceIn(1L, 1000000L)
+        val safePrice = item.unitPrice.coerceIn(0L, 1000000000L)
+        val safeEpochDay = item.requestDateEpochDay.coerceIn(0L, 100000L)
+        val safeCreatedAt: Any = if (oldCreatedAt != null && oldCreatedAt.seconds <= Timestamp.now().seconds) {
+            oldCreatedAt
+        } else {
+            FieldValue.serverTimestamp()
+        }
         return mapOf(
             "userId" to uid,
+            "ownerEmail" to ownerEmail,
+            "allowedEmails" to allowedEmails,
+            "returnNumber" to item.returnNumber.trim().ifBlank { "RTR-MIGRASI" }.take(40),
+            "requestDateEpochDay" to safeEpochDay,
+            "staffName" to item.staffName.trim().ifBlank { "Kasir Toko" }.take(80),
+            "returnType" to item.safeReturnType().name,
+            "partnerName" to item.partnerName.trim().ifBlank { "-" }.take(120),
+            "itemName" to item.itemName.trim().ifBlank { "-" }.take(150),
+            "sku" to item.sku.trim().ifBlank { "-" }.take(60),
+            "quantity" to safeQty,
+            "unit" to item.unit.trim().ifBlank { "pcs" }.take(30),
+            "unitPrice" to safePrice,
+            "totalValue" to (safeQty * safePrice).coerceIn(0L, 100000000000L),
+            "reason" to item.reason.trim().ifBlank { "Retur barang" }.take(200),
+            "status" to item.safeStatus().name,
+            "notes" to item.notes.trim().take(1000),
+            "photoBase64" to item.photoBase64.take(250000),
+            "resolutionType" to item.safeResolutionType().name,
+            "followUpNote" to item.followUpNote.trim().take(500),
+            "createdAt" to safeCreatedAt,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun buildHistoryPayload(
+        uid: String,
+        history: ReturnStatusHistory,
+        ownerEmail: String,
+        allowedEmails: List<String>
+    ): Map<String, Any> {
+        return mapOf(
+            "userId" to uid,
+            "ownerEmail" to ownerEmail,
+            "allowedEmails" to allowedEmails,
             "returnId" to history.returnId,
             "returnNumber" to history.returnNumber.trim().take(40),
             "previousStatus" to history.previousStatus,
@@ -374,6 +803,46 @@ class ReturnRepository(
             "followUpNote" to history.followUpNote.trim().take(500),
             "changedBy" to history.changedBy.trim().ifBlank { "Kasir Toko" }.take(80),
             "changedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun buildMigratedHistoryPayload(
+        uid: String,
+        history: ReturnStatusHistory,
+        oldChangedAt: Timestamp?,
+        ownerEmail: String,
+        allowedEmails: List<String>
+    ): Map<String, Any> {
+        val safeChangedAt: Any = if (oldChangedAt != null && oldChangedAt.seconds <= Timestamp.now().seconds) {
+            oldChangedAt
+        } else {
+            FieldValue.serverTimestamp()
+        }
+        val validPrev = if (history.previousStatus in VALID_PREVIOUS_STATUSES) {
+            history.previousStatus
+        } else {
+            "NONE"
+        }
+        return mapOf(
+            "userId" to uid,
+            "ownerEmail" to ownerEmail,
+            "allowedEmails" to allowedEmails,
+            "returnId" to history.returnId,
+            "returnNumber" to history.returnNumber.trim().ifBlank { "RTR-MIGRASI" }.take(40),
+            "previousStatus" to validPrev,
+            "newStatus" to history.safeNewStatus().name,
+            "resolutionType" to history.safeResolutionType().name,
+            "followUpNote" to history.followUpNote.trim().take(500),
+            "changedBy" to history.changedBy.trim().ifBlank { "Kasir Toko" }.take(80),
+            "changedAt" to safeChangedAt
+        )
+    }
+
+    private companion object {
+        const val BATCH_CHUNK_SIZE = 400
+        val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+        val VALID_PREVIOUS_STATUSES = setOf(
+            "NONE", "WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"
         )
     }
 }

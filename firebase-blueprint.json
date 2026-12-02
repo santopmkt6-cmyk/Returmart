@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Store user profile and initial sample-data seeding state.",
+      "description": "Legacy per-user store profile and initial sample-data seeding state (retained for 1-time migration).",
       "type": "object",
       "properties": {
         "userId": {
@@ -15,7 +15,7 @@
         },
         "seededSampleData": {
           "type": "boolean",
-          "description": "Whether initial minimarket return sample records have been seeded once."
+          "description": "Whether initial minimarket return sample records were seeded."
         },
         "createdAt": {
           "type": "string",
@@ -35,6 +35,63 @@
         "updatedAt"
       ]
     },
+    "StoreWorkspace": {
+      "title": "StoreWorkspace",
+      "description": "Shared primary store workspace ('Toko Utama') with admin ownership and authorized cashier/staff email whitelist.",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "description": "Workspace document ID ('toko_utama')."
+        },
+        "storeName": {
+          "type": "string",
+          "description": "Human-readable store workspace name (e.g., 'Toko Utama')."
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the bootstrapped Toko Utama Admin."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Lowercase verified Google email of the Toko Utama Admin."
+        },
+        "allowedEmails": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Bounded list (max 25) of lowercase verified Google emails authorized to access Toko Utama."
+        },
+        "migratedLegacyReturns": {
+          "type": "boolean",
+          "description": "Whether legacy /users/{uid} returns were already migrated into Toko Utama."
+        },
+        "seededSampleData": {
+          "type": "boolean",
+          "description": "Whether initial sample minimarket returns have been populated."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "storeId",
+        "storeName",
+        "ownerUid",
+        "ownerEmail",
+        "allowedEmails",
+        "migratedLegacyReturns",
+        "seededSampleData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "ReturnItem": {
       "title": "ReturnItem",
       "description": "Product return record for a retail store or minimarket.",
@@ -42,7 +99,16 @@
       "properties": {
         "userId": {
           "type": "string",
-          "description": "Owner Firebase Auth UID."
+          "description": "Firebase Auth UID of the staff member or admin who created the record."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Lowercase admin email for shared store RBAC."
+        },
+        "allowedEmails": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Denormalized store whitelist for index-free array-contains list queries."
         },
         "returnNumber": {
           "type": "string",
@@ -152,7 +218,16 @@
       "properties": {
         "userId": {
           "type": "string",
-          "description": "Owner Firebase Auth UID."
+          "description": "Firebase Auth UID of the staff member or admin who logged the change."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Lowercase admin email for shared store RBAC."
+        },
+        "allowedEmails": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Denormalized store whitelist for index-free array-contains list queries."
         },
         "returnId": {
           "type": "string",
@@ -205,17 +280,29 @@
     }
   },
   "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/StoreWorkspace" },
+      "description": "Shared Toko Utama store workspace configuration and member email whitelist."
+    },
+    "/stores/{storeId}/returns/{returnId}": {
+      "schema": { "$ref": "#/entities/ReturnItem" },
+      "description": "Shared Toko Utama product return records."
+    },
+    "/stores/{storeId}/return_history/{historyId}": {
+      "schema": { "$ref": "#/entities/ReturnStatusHistory" },
+      "description": "Shared Toko Utama audit history of return status changes."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profile document tracking sample-data initialization."
+      "description": "Legacy user profile document retained for 1-time migration."
     },
     "/users/{userId}/returns/{returnId}": {
       "schema": { "$ref": "#/entities/ReturnItem" },
-      "description": "User-scoped retail product return records."
+      "description": "Legacy user-scoped retail product return records."
     },
     "/users/{userId}/return_history/{historyId}": {
       "schema": { "$ref": "#/entities/ReturnStatusHistory" },
-      "description": "User-scoped audit history of return status changes."
+      "description": "Legacy user-scoped audit history of return status changes."
     }
   }
 }

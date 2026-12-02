@@ -45,17 +45,21 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.ReturnItem
+import com.example.data.StoreConstants
 import com.example.ui.ReturViewModel
+import com.example.ui.StoreAccessState
 import com.example.ui.UiState
 import com.example.ui.auth.AuthHelper
 import com.example.ui.components.AdaptiveReturnListSection
 import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.ExportReportDialog
+import com.example.ui.components.NoStoreAccessScreen
 import com.example.ui.components.QuickStatusDialog
 import com.example.ui.components.ReturTopHeader
 import com.example.ui.components.ReturnDetailDialog
 import com.example.ui.components.ReturnFormDialog
 import com.example.ui.components.SearchAndFilterPanel
+import com.example.ui.components.StoreTeamDialog
 import com.example.ui.components.SummaryKpiStrip
 import com.example.ui.theme.RetailBlue
 import com.example.ui.theme.TextSecondary
@@ -83,7 +87,11 @@ fun ReturDashboardScreen(
     var quickStatusItem by remember { mutableStateOf<ReturnItem?>(null) }
     var deleteItem by remember { mutableStateOf<ReturnItem?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showTeamDialog by remember { mutableStateOf(false) }
     var pendingSqlDialect by remember { mutableStateOf(SqlDialect.MYSQL) }
+
+    val isAuthorized = uiState.storeAccessState is StoreAccessState.Authorized
+    val canDelete = uiState.isAdmin
 
     val saveCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -129,24 +137,26 @@ fun ReturDashboardScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    editingItem = null
-                    showFormDialog = true
-                },
-                containerColor = RetailBlue,
-                contentColor = Color.White,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.testTag("add_return_fab")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = stringResource(R.string.action_add_return)
-                )
-                Text(
-                    text = "Catat Retur",
-                    modifier = Modifier.padding(start = 8.dp)
-                )
+            if (isAuthorized) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        editingItem = null
+                        showFormDialog = true
+                    },
+                    containerColor = RetailBlue,
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.testTag("add_return_fab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = stringResource(R.string.action_add_return)
+                    )
+                    Text(
+                        text = "Catat Retur",
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -158,127 +168,118 @@ fun ReturDashboardScreen(
             ReturTopHeader(
                 userName = viewModel.currentUserName,
                 userEmail = userEmail,
+                storeName = uiState.storeWorkspace?.storeName ?: StoreConstants.MAIN_STORE_NAME,
+                isAuthorized = isAuthorized,
+                isAdmin = uiState.isAdmin,
+                memberCount = uiState.allowedEmails.size,
+                onTeamClick = { showTeamDialog = true },
                 onExportClick = { showExportDialog = true },
                 onSignOutClick = {
                     AuthHelper.signOut(credentialManager = credentialManager, scope = scope)
                 }
             )
 
-            when (val returnsState = uiState.returnsUiState) {
-                UiState.Loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(color = RetailBlue)
-                            Text(
-                                text = "Menghubungkan data retur...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
+            when (val access = uiState.storeAccessState) {
+                StoreAccessState.Loading -> {
+                    LoadingCenteredView("Menghubungkan ke Toko Utama...")
+                }
+
+                is StoreAccessState.AccessDenied -> {
+                    NoStoreAccessScreen(
+                        userEmail = access.userEmail,
+                        adminEmail = access.adminEmail,
+                        onCopyEmailSuccess = {
+                            viewModel.postMessage("Email ${access.userEmail} berhasil disalin.")
+                        },
+                        onRetryAccess = { viewModel.refreshStoreAccess() },
+                        onSignOut = {
+                            AuthHelper.signOut(credentialManager = credentialManager, scope = scope)
+                        }
+                    )
+                }
+
+                is StoreAccessState.Error -> {
+                    ErrorCenteredView(
+                        title = "Gagal Terhubung ke Toko Utama",
+                        message = access.message,
+                        onRetry = { viewModel.refreshStoreAccess() }
+                    )
+                }
+
+                is StoreAccessState.Authorized -> {
+                    when (val returnsState = uiState.returnsUiState) {
+                        UiState.Loading -> {
+                            LoadingCenteredView("Memuat data retur Toko Utama...")
+                        }
+
+                        is UiState.Error -> {
+                            ErrorCenteredView(
+                                title = "Gagal Memuat Data Retur",
+                                message = returnsState.message,
+                                onRetry = { viewModel.refreshStoreAccess() }
                             )
                         }
-                    }
-                }
 
-                is UiState.Error -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.widthIn(max = 460.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                        is UiState.Success -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.TopCenter
                             ) {
-                                Text(
-                                    text = "Gagal Memuat Data Retur",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.error
+                                AdaptiveReturnListSection(
+                                    items = uiState.filteredItems,
+                                    hasActiveFilters = uiState.filter.hasActiveFilters,
+                                    canDelete = canDelete,
+                                    onAddClick = {
+                                        editingItem = null
+                                        showFormDialog = true
+                                    },
+                                    onResetFilters = { viewModel.resetFilters() },
+                                    onViewDetail = { detailItem = it },
+                                    onQuickStatus = { quickStatusItem = it },
+                                    onEdit = {
+                                        editingItem = it
+                                        showFormDialog = true
+                                    },
+                                    onDelete = { deleteItem = it },
+                                    headerContent = {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        ) {
+                                            SummaryKpiStrip(
+                                                metrics = uiState.metrics,
+                                                selectedStatus = uiState.filter.statusFilter,
+                                                onSelectStatus = { viewModel.setStatusFilterExact(it) }
+                                            )
+                                            SearchAndFilterPanel(
+                                                filter = uiState.filter,
+                                                filteredCount = uiState.filteredItems.size,
+                                                totalCount = uiState.allItems.size,
+                                                onSearchChanged = viewModel::onSearchQueryChanged,
+                                                onStatusSelected = viewModel::setStatusFilterExact,
+                                                onTypeSelected = viewModel::onTypeFilterSelected,
+                                                onDatePresetSelected = viewModel::onDatePresetSelected,
+                                                onCustomDateRangeSelected = viewModel::onCustomDateRangeSelected,
+                                                onResetFilters = viewModel::resetFilters
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .widthIn(max = 1120.dp)
+                                        .fillMaxSize()
                                 )
-                                Text(
-                                    text = returnsState.message,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextSecondary
-                                )
-                                Button(
-                                    onClick = { viewModel.resetFilters() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = RetailBlue)
-                                ) {
-                                    Text("Muat Ulang")
-                                }
                             }
                         }
-                    }
-                }
-
-                is UiState.Success -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
-                        AdaptiveReturnListSection(
-                            items = uiState.filteredItems,
-                            hasActiveFilters = uiState.filter.hasActiveFilters,
-                            onAddClick = {
-                                editingItem = null
-                                showFormDialog = true
-                            },
-                            onResetFilters = { viewModel.resetFilters() },
-                            onViewDetail = { detailItem = it },
-                            onQuickStatus = { quickStatusItem = it },
-                            onEdit = {
-                                editingItem = it
-                                showFormDialog = true
-                            },
-                            onDelete = { deleteItem = it },
-                            headerContent = {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    SummaryKpiStrip(
-                                        metrics = uiState.metrics,
-                                        selectedStatus = uiState.filter.statusFilter,
-                                        onSelectStatus = { viewModel.setStatusFilterExact(it) }
-                                    )
-                                    SearchAndFilterPanel(
-                                        filter = uiState.filter,
-                                        filteredCount = uiState.filteredItems.size,
-                                        totalCount = uiState.allItems.size,
-                                        onSearchChanged = viewModel::onSearchQueryChanged,
-                                        onStatusSelected = viewModel::setStatusFilterExact,
-                                        onTypeSelected = viewModel::onTypeFilterSelected,
-                                        onDatePresetSelected = viewModel::onDatePresetSelected,
-                                        onCustomDateRangeSelected = viewModel::onCustomDateRangeSelected,
-                                        onResetFilters = viewModel::resetFilters
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                }
-                            },
-                            modifier = Modifier
-                                .widthIn(max = 1120.dp)
-                                .fillMaxSize()
-                        )
                     }
                 }
             }
         }
     }
 
-    if (showFormDialog) {
+    if (showFormDialog && isAuthorized) {
         ReturnFormDialog(
             initialItem = editingItem,
             existingItems = uiState.allItems,
@@ -312,6 +313,7 @@ fun ReturDashboardScreen(
         ReturnDetailDialog(
             item = latestDetail,
             historyList = itemHistory,
+            canDelete = canDelete,
             onDismiss = { detailItem = null },
             onPrintNotaPdf = {
                 ExportUtils.printSingleReturnPdf(context, latestDetail)
@@ -351,19 +353,37 @@ fun ReturDashboardScreen(
     }
 
     deleteItem?.let { target ->
-        DeleteConfirmDialog(
-            item = target,
-            isSubmitting = uiState.isSubmitting,
-            onDismiss = { deleteItem = null },
-            onConfirm = {
-                viewModel.deleteReturnItem(target) {
-                    deleteItem = null
+        if (canDelete) {
+            DeleteConfirmDialog(
+                item = target,
+                isSubmitting = uiState.isSubmitting,
+                onDismiss = { deleteItem = null },
+                onConfirm = {
+                    viewModel.deleteReturnItem(target) {
+                        deleteItem = null
+                    }
                 }
-            }
+            )
+        }
+    }
+
+    if (showTeamDialog && uiState.isAdmin) {
+        StoreTeamDialog(
+            storeName = uiState.storeWorkspace?.storeName ?: StoreConstants.MAIN_STORE_NAME,
+            ownerEmail = uiState.storeWorkspace?.ownerEmail ?: StoreConstants.ADMIN_EMAIL,
+            allowedEmails = uiState.allowedEmails,
+            isManagingTeam = uiState.isManagingTeam,
+            onAddMember = { email, onSuccess ->
+                viewModel.addStoreMemberEmail(email, onSuccess)
+            },
+            onRemoveMember = { email ->
+                viewModel.removeStoreMemberEmail(email)
+            },
+            onDismiss = { showTeamDialog = false }
         )
     }
 
-    if (showExportDialog) {
+    if (showExportDialog && isAuthorized) {
         ExportReportDialog(
             itemCount = uiState.filteredItems.size,
             onDismiss = { showExportDialog = false },
@@ -407,5 +427,68 @@ fun ReturDashboardScreen(
                 )
             }
         )
+    }
+}
+
+@Composable
+private fun LoadingCenteredView(message: String) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            CircularProgressIndicator(color = RetailBlue)
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun ErrorCenteredView(
+    title: String,
+    message: String,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.widthIn(max = 460.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(containerColor = RetailBlue)
+                ) {
+                    Text("Muat Ulang")
+                }
+            }
+        }
     }
 }

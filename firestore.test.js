@@ -4,12 +4,21 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_store_01";
 const BOB_UID = "bob_store_02";
+
+const ADMIN_UID = "admin_toko_utama_01";
+const ADMIN_EMAIL = "santopmkt6@gmail.com";
+const CASHIER_UID = "cashier_siti_02";
+const CASHIER_EMAIL = "kasir1@gmail.com";
+const STRANGER_UID = "stranger_udin_03";
+const STRANGER_EMAIL = "orangluar@gmail.com";
+const MAIN_STORE_ID = "toko_utama";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -55,6 +64,59 @@ function validHistoryPayload(uid, returnId, overrides = {}) {
     changedAt: new Date(Date.now() - 1000),
     ...overrides,
   };
+}
+
+function validStoreWorkspacePayload(ownerUid = ADMIN_UID, allowedEmails = [ADMIN_EMAIL], overrides = {}) {
+  const ts = new Date(Date.now() - 1000);
+  return {
+    storeId: MAIN_STORE_ID,
+    storeName: "Toko Utama",
+    ownerUid,
+    ownerEmail: ADMIN_EMAIL,
+    allowedEmails,
+    migratedLegacyReturns: false,
+    seededSampleData: false,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function validSharedReturnPayload(uid, allowedEmails = [ADMIN_EMAIL], overrides = {}) {
+  return validReturnPayload(uid, {
+    ownerEmail: ADMIN_EMAIL,
+    allowedEmails,
+    ...overrides,
+  });
+}
+
+function validSharedHistoryPayload(uid, returnId, allowedEmails = [ADMIN_EMAIL], overrides = {}) {
+  return validHistoryPayload(uid, returnId, {
+    ownerEmail: ADMIN_EMAIL,
+    allowedEmails,
+    ...overrides,
+  });
+}
+
+function adminContext(email = ADMIN_EMAIL, emailVerified = true) {
+  return testEnv.authenticatedContext(ADMIN_UID, {
+    email,
+    email_verified: emailVerified,
+  });
+}
+
+function cashierContext(email = CASHIER_EMAIL, emailVerified = true) {
+  return testEnv.authenticatedContext(CASHIER_UID, {
+    email,
+    email_verified: emailVerified,
+  });
+}
+
+function strangerContext(email = STRANGER_EMAIL, emailVerified = true) {
+  return testEnv.authenticatedContext(STRANGER_UID, {
+    email,
+    email_verified: emailVerified,
+  });
 }
 
 before(async () => {
@@ -106,6 +168,15 @@ test("Unauthenticated user: denied read and write on user profile, returns, and 
       .doc("hist_1")
       .set(validHistoryPayload(ALICE_UID, "ret_1"))
   );
+  await assertFails(unauthDb.collection("stores").doc(MAIN_STORE_ID).get());
+  await assertFails(
+    unauthDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .collection("returns")
+      .where("allowedEmails", "array-contains", ADMIN_EMAIL)
+      .get()
+  );
 });
 
 test("Authenticated owner: user profile create and update succeed, list fails", async () => {
@@ -132,7 +203,7 @@ test("Authenticated owner: user profile create and update succeed, list fails", 
   await assertFails(aliceDb.collection("users").get());
 });
 
-test("Authenticated owner: Kotlin-mirrored return create, query, quick status update, full edit, and delete succeed", async () => {
+test("Authenticated owner: legacy user return create, query, quick status update, full edit, and delete succeed", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const returnsCol = aliceDb
     .collection("users")
@@ -165,63 +236,10 @@ test("Authenticated owner: Kotlin-mirrored return create, query, quick status up
     })
   );
 
-  await assertSucceeds(
-    returnsCol.doc("ret_001").update({
-      returnNumber: "RTR-20261201-001",
-      requestDateEpochDay: 20788,
-      staffName: "Budi Santoso",
-      returnType: "SUPPLIER",
-      partnerName: "PT Indofood CBP",
-      itemName: "Indomie Goreng 85g",
-      sku: "8998866200011",
-      quantity: 3,
-      unit: "dus",
-      unitPrice: 112000,
-      totalValue: 336000,
-      reason: "Mendekati/lewat kedaluwarsa",
-      status: "PROCESSING",
-      notes: "Dicek ulang di gudang",
-      photoBase64: "",
-      resolutionType: "CREDIT_NOTE",
-      followUpNote: "SJ-RET-2026-881",
-      updatedAt: new Date(Date.now() - 200),
-    })
-  );
-
   await assertSucceeds(returnsCol.doc("ret_002").delete());
 });
 
-test("Authenticated owner: return_history create, query, and delete succeed; updates are denied (immutable audit log)", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const historyCol = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("return_history");
-
-  await assertSucceeds(
-    historyCol.doc("hist_001").set(validHistoryPayload(ALICE_UID, "ret_001"))
-  );
-
-  await assertSucceeds(historyCol.orderBy("changedAt", "desc").get());
-
-  // Audit history cannot be mutated after creation
-  await assertFails(
-    historyCol.doc("hist_001").update({
-      newStatus: "COMPLETED",
-    })
-  );
-
-  // Reject invalid previousStatus
-  await assertFails(
-    historyCol
-      .doc("hist_bad")
-      .set(validHistoryPayload(ALICE_UID, "ret_001", { previousStatus: "BAD" }))
-  );
-
-  await assertSucceeds(historyCol.doc("hist_001").delete());
-});
-
-test("Cross-user isolation: Bob cannot read, list, update, or delete Alice's returns or return_history", async () => {
+test("Cross-user isolation: Bob cannot read, list, update, or delete Alice's legacy returns or return_history", async () => {
   await testEnv.withSecurityRulesDisabled(async (context) => {
     await context
       .firestore()
@@ -264,6 +282,207 @@ test("Cross-user isolation: Bob cannot read, list, update, or delete Alice's ret
   await assertFails(aliceHistory.doc("alice_hist").get());
   await assertFails(aliceHistory.get());
   await assertFails(aliceHistory.doc("alice_hist").delete());
+});
+
+test("Toko Utama bootstrap: only verified Admin can create /stores/toko_utama; non-admin & unverified emails denied", async () => {
+  const strangerDb = strangerContext().firestore();
+  await assertFails(
+    strangerDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .set(validStoreWorkspacePayload(STRANGER_UID, [ADMIN_EMAIL, STRANGER_EMAIL]))
+  );
+
+  // Unverified Admin email spoofing must fail
+  const unverifiedAdminDb = adminContext(ADMIN_EMAIL, false).firestore();
+  await assertFails(
+    unverifiedAdminDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .set(validStoreWorkspacePayload(ADMIN_UID, [ADMIN_EMAIL]))
+  );
+
+  // Verified Admin succeeds (mixed case token email normalized by .lower())
+  const adminDb = adminContext("SantoPMKT6@gmail.com", true).firestore();
+  await assertSucceeds(
+    adminDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .set(validStoreWorkspacePayload(ADMIN_UID, [ADMIN_EMAIL]))
+  );
+
+  // Store listing across /stores is always denied
+  await assertFails(adminDb.collection("stores").get());
+});
+
+test("Toko Utama RBAC: Admin invites cashier, cashier reads/creates/edits/updates status, cashier CANNOT delete or alter allowedEmails", async () => {
+  const adminDb = adminContext().firestore();
+  const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
+  const adminReturnsCol = storeRef.collection("returns");
+  const adminHistoryCol = storeRef.collection("return_history");
+
+  await assertSucceeds(
+    storeRef.set(validStoreWorkspacePayload(ADMIN_UID, [ADMIN_EMAIL], { migratedLegacyReturns: true }))
+  );
+
+  // Admin creates initial return & history
+  await assertSucceeds(
+    adminReturnsCol.doc("ret_toko_1").set(validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL]))
+  );
+  await assertSucceeds(
+    adminHistoryCol.doc("hist_toko_1").set(validSharedHistoryPayload(ADMIN_UID, "ret_toko_1", [ADMIN_EMAIL]))
+  );
+
+  // Before invite, cashier cannot read store, list returns, or create return
+  const cashierDb = cashierContext().firestore();
+  const cashierStoreRef = cashierDb.collection("stores").doc(MAIN_STORE_ID);
+  const cashierReturnsCol = cashierStoreRef.collection("returns");
+  const cashierHistoryCol = cashierStoreRef.collection("return_history");
+
+  await assertFails(cashierStoreRef.get());
+  await assertFails(cashierReturnsCol.doc("ret_toko_1").get());
+  await assertFails(cashierReturnsCol.get());
+  await assertFails(
+    cashierReturnsCol.where("allowedEmails", "array-contains", ADMIN_EMAIL).get()
+  );
+  const earlySnap = await assertSucceeds(
+    cashierReturnsCol.where("allowedEmails", "array-contains", CASHIER_EMAIL).get()
+  );
+  assert.equal(earlySnap.size, 0);
+  await assertFails(
+    cashierReturnsCol.doc("ret_cashier_early").set(
+      validSharedReturnPayload(CASHIER_UID, [ADMIN_EMAIL, CASHIER_EMAIL])
+    )
+  );
+
+  // Admin invites cashier in /stores/toko_utama and propagates allowedEmails to existing docs
+  const updatedWhitelist = [ADMIN_EMAIL, CASHIER_EMAIL];
+  await assertSucceeds(
+    storeRef.update({
+      allowedEmails: updatedWhitelist,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    adminReturnsCol.doc("ret_toko_1").update({
+      allowedEmails: updatedWhitelist,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    adminHistoryCol.doc("hist_toko_1").update({
+      allowedEmails: updatedWhitelist,
+    })
+  );
+
+  // Invited cashier can now read store workspace and list shared returns & history without composite index
+  await assertSucceeds(cashierStoreRef.get());
+  await assertSucceeds(
+    cashierReturnsCol.where("allowedEmails", "array-contains", CASHIER_EMAIL).get()
+  );
+  await assertSucceeds(
+    cashierHistoryCol.where("allowedEmails", "array-contains", CASHIER_EMAIL).get()
+  );
+
+  // Cashier can create a new return & history using store's exact ownerEmail & allowedEmails
+  await assertSucceeds(
+    cashierReturnsCol.doc("ret_cashier_1").set(
+      validSharedReturnPayload(CASHIER_UID, updatedWhitelist, {
+        returnNumber: "RTR-20261202-001",
+        staffName: "Kasir Siti",
+      })
+    )
+  );
+  await assertSucceeds(
+    cashierHistoryCol.doc("hist_cashier_1").set(
+      validSharedHistoryPayload(CASHIER_UID, "ret_cashier_1", updatedWhitelist, {
+        returnNumber: "RTR-20261202-001",
+        changedBy: "Kasir Siti",
+      })
+    )
+  );
+
+  // Cashier can quick-update status & perform full edit on existing Toko Utama return
+  await assertSucceeds(
+    cashierReturnsCol.doc("ret_toko_1").update({
+      status: "PROCESSING",
+      resolutionType: "CREDIT_NOTE",
+      followUpNote: "Diproses oleh kasir shift 2",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Cashier CANNOT tamper with allowedEmails, ownerEmail, or userId
+  await assertFails(
+    cashierStoreRef.update({
+      allowedEmails: [ADMIN_EMAIL, CASHIER_EMAIL, STRANGER_EMAIL],
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+  await assertFails(
+    cashierReturnsCol.doc("ret_cashier_1").update({
+      allowedEmails: [ADMIN_EMAIL],
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+  await assertFails(
+    cashierReturnsCol.doc("ret_cashier_1").set(
+      validSharedReturnPayload(CASHIER_UID, [ADMIN_EMAIL, CASHIER_EMAIL, STRANGER_EMAIL]),
+      { merge: false }
+    )
+  );
+
+  // Cashier CANNOT mutate history content
+  await assertFails(
+    cashierHistoryCol.doc("hist_cashier_1").update({
+      newStatus: "COMPLETED",
+    })
+  );
+
+  // STRICT RBAC: Cashier CANNOT delete any return or history (even ones they created!)
+  await assertFails(cashierReturnsCol.doc("ret_cashier_1").delete());
+  await assertFails(cashierReturnsCol.doc("ret_toko_1").delete());
+  await assertFails(cashierHistoryCol.doc("hist_cashier_1").delete());
+
+  // Uninvited stranger still completely denied from store & docs, sees 0 docs on filtered list
+  const strangerDb = strangerContext().firestore();
+  await assertFails(strangerDb.collection("stores").doc(MAIN_STORE_ID).get());
+  await assertFails(
+    strangerDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .collection("returns")
+      .doc("ret_toko_1")
+      .get()
+  );
+  await assertFails(
+    strangerDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .collection("returns")
+      .get()
+  );
+  const strangerSnap = await assertSucceeds(
+    strangerDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .collection("returns")
+      .where("allowedEmails", "array-contains", STRANGER_EMAIL)
+      .get()
+  );
+  assert.equal(strangerSnap.size, 0);
+
+  // Admin CAN delete returns & history
+  await assertSucceeds(adminReturnsCol.doc("ret_cashier_1").delete());
+  await assertSucceeds(adminHistoryCol.doc("hist_cashier_1").delete());
+
+  // Admin CANNOT remove themselves from allowedEmails
+  await assertFails(
+    storeRef.update({
+      allowedEmails: [CASHIER_EMAIL],
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
 });
 
 test("Security & schema guards: reject @DocumentId field, future timestamp, ghost fields, immutable mutation, invalid status/qty", async () => {

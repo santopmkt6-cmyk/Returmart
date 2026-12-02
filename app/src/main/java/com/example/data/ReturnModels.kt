@@ -7,6 +7,13 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
+object StoreConstants {
+    const val MAIN_STORE_ID = "toko_utama"
+    const val MAIN_STORE_NAME = "Toko Utama"
+    const val ADMIN_EMAIL = "santopmkt6@gmail.com"
+    const val MAX_ALLOWED_MEMBERS = 25
+}
+
 enum class ReturnType(val labelId: String, val shortLabelId: String) {
     SUPPLIER("Retur ke Supplier", "Ke Supplier"),
     CUSTOMER("Retur Pelanggan", "Pelanggan");
@@ -52,6 +59,21 @@ enum class DateRangePreset(val labelId: String) {
 
 @Keep
 @IgnoreExtraProperties
+data class StoreWorkspace(
+    @DocumentId val id: String = "",
+    val storeId: String = StoreConstants.MAIN_STORE_ID,
+    val storeName: String = StoreConstants.MAIN_STORE_NAME,
+    val ownerUid: String = "",
+    val ownerEmail: String = StoreConstants.ADMIN_EMAIL,
+    val allowedEmails: List<String> = emptyList(),
+    val migratedLegacyReturns: Boolean = false,
+    val seededSampleData: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class UserProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
@@ -66,6 +88,8 @@ data class UserProfile(
 data class ReturnItem(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val ownerEmail: String = StoreConstants.ADMIN_EMAIL,
+    val allowedEmails: List<String> = emptyList(),
     val returnNumber: String = "",
     val requestDateEpochDay: Long = 0L,
     val staffName: String = "",
@@ -96,6 +120,8 @@ data class ReturnItem(
 data class ReturnStatusHistory(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val ownerEmail: String = StoreConstants.ADMIN_EMAIL,
+    val allowedEmails: List<String> = emptyList(),
     val returnId: String = "",
     val returnNumber: String = "",
     val previousStatus: String = "NONE",
@@ -123,12 +149,19 @@ object ReturnPresets {
         "Kemasan bocor / segel terbuka"
     )
 
-    fun createSampleReturns(userId: String, defaultStaffName: String): List<ReturnItem> {
+    fun createSampleReturns(
+        userId: String,
+        defaultStaffName: String,
+        ownerEmail: String = StoreConstants.ADMIN_EMAIL,
+        allowedEmails: List<String> = listOf(StoreConstants.ADMIN_EMAIL)
+    ): List<ReturnItem> {
         val today = DateUtil.todayEpochDay()
         val staff = defaultStaffName.ifBlank { "Kasir Toko" }
         return listOf(
             ReturnItem(
                 userId = userId,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnNumber = "RTR-${DateUtil.formatCompactDate(today)}-001",
                 requestDateEpochDay = today,
                 staffName = staff,
@@ -148,6 +181,8 @@ object ReturnPresets {
             ),
             ReturnItem(
                 userId = userId,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnNumber = "RTR-${DateUtil.formatCompactDate(today)}-002",
                 requestDateEpochDay = today,
                 staffName = "Rina Kasir",
@@ -167,6 +202,8 @@ object ReturnPresets {
             ),
             ReturnItem(
                 userId = userId,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnNumber = "RTR-${DateUtil.formatCompactDate(today - 1)}-001",
                 requestDateEpochDay = today - 1,
                 staffName = "Andi Gudang",
@@ -186,6 +223,8 @@ object ReturnPresets {
             ),
             ReturnItem(
                 userId = userId,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnNumber = "RTR-${DateUtil.formatCompactDate(today - 2)}-001",
                 requestDateEpochDay = today - 2,
                 staffName = "Andi Gudang",
@@ -205,6 +244,8 @@ object ReturnPresets {
             ),
             ReturnItem(
                 userId = userId,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnNumber = "RTR-${DateUtil.formatCompactDate(today - 4)}-001",
                 requestDateEpochDay = today - 4,
                 staffName = staff,
@@ -224,6 +265,8 @@ object ReturnPresets {
             ),
             ReturnItem(
                 userId = userId,
+                ownerEmail = ownerEmail,
+                allowedEmails = allowedEmails,
                 returnNumber = "RTR-${DateUtil.formatCompactDate(today - 6)}-001",
                 requestDateEpochDay = today - 6,
                 staffName = "Rina Kasir",
@@ -247,11 +290,15 @@ object ReturnPresets {
     fun buildSampleHistoryEntries(
         userId: String,
         returnId: String,
-        sample: ReturnItem
+        sample: ReturnItem,
+        ownerEmail: String = StoreConstants.ADMIN_EMAIL,
+        allowedEmails: List<String> = listOf(StoreConstants.ADMIN_EMAIL)
     ): List<ReturnStatusHistory> {
         val status = sample.safeStatus()
         val initialEntry = ReturnStatusHistory(
             userId = userId,
+            ownerEmail = ownerEmail,
+            allowedEmails = allowedEmails,
             returnId = returnId,
             returnNumber = sample.returnNumber,
             previousStatus = "NONE",
@@ -266,6 +313,8 @@ object ReturnPresets {
                 initialEntry,
                 ReturnStatusHistory(
                     userId = userId,
+                    ownerEmail = ownerEmail,
+                    allowedEmails = allowedEmails,
                     returnId = returnId,
                     returnNumber = sample.returnNumber,
                     previousStatus = ReturnStatus.WAITING.name,
@@ -276,6 +325,8 @@ object ReturnPresets {
                 ),
                 ReturnStatusHistory(
                     userId = userId,
+                    ownerEmail = ownerEmail,
+                    allowedEmails = allowedEmails,
                     returnId = returnId,
                     returnNumber = sample.returnNumber,
                     previousStatus = ReturnStatus.SENT_TO_SUPPLIER.name,
@@ -289,6 +340,8 @@ object ReturnPresets {
                 initialEntry,
                 ReturnStatusHistory(
                     userId = userId,
+                    ownerEmail = ownerEmail,
+                    allowedEmails = allowedEmails,
                     returnId = returnId,
                     returnNumber = sample.returnNumber,
                     previousStatus = ReturnStatus.WAITING.name,

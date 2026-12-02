@@ -87,6 +87,7 @@ import com.example.util.SqlDialect
 fun ReturnDetailDialog(
     item: ReturnItem,
     historyList: List<ReturnStatusHistory>,
+    canDelete: Boolean,
     onDismiss: () -> Unit,
     onPrintNotaPdf: () -> Unit,
     onQuickStatus: () -> Unit,
@@ -362,17 +363,19 @@ fun ReturnDetailDialog(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = if (canDelete) Arrangement.SpaceBetween else Arrangement.End
                     ) {
-                        TextButton(onClick = onDelete) {
-                            Icon(
-                                Icons.Filled.DeleteOutline,
-                                contentDescription = null,
-                                tint = StatusRejectedText,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Hapus", color = StatusRejectedText)
+                        if (canDelete) {
+                            TextButton(onClick = onDelete) {
+                                Icon(
+                                    Icons.Filled.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = StatusRejectedText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Hapus", color = StatusRejectedText)
+                            }
                         }
                         TextButton(onClick = onEdit) {
                             Icon(

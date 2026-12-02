@@ -69,6 +69,7 @@ import com.example.util.DateUtil
 fun AdaptiveReturnListSection(
     items: List<ReturnItem>,
     hasActiveFilters: Boolean,
+    canDelete: Boolean,
     onAddClick: () -> Unit,
     onResetFilters: () -> Unit,
     onViewDetail: (ReturnItem) -> Unit,
@@ -99,7 +100,10 @@ fun AdaptiveReturnListSection(
                 }
             } else if (isWideTable) {
                 item(key = "table_header") {
-                    ReturnTableHeader(modifier = Modifier.padding(horizontal = 16.dp))
+                    ReturnTableHeader(
+                        canDelete = canDelete,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
                 itemsIndexed(
                     items = items,
@@ -108,6 +112,7 @@ fun AdaptiveReturnListSection(
                     ReturnTableRow(
                         item = item,
                         striped = index % 2 == 1,
+                        canDelete = canDelete,
                         onViewDetail = { onViewDetail(item) },
                         onQuickStatus = { onQuickStatus(item) },
                         onEdit = { onEdit(item) },
@@ -122,6 +127,7 @@ fun AdaptiveReturnListSection(
                 ) { _, item ->
                     ReturnMobileCard(
                         item = item,
+                        canDelete = canDelete,
                         onViewDetail = { onViewDetail(item) },
                         onQuickStatus = { onQuickStatus(item) },
                         onEdit = { onEdit(item) },
@@ -137,6 +143,7 @@ fun AdaptiveReturnListSection(
 @Composable
 private fun ReturnMobileCard(
     item: ReturnItem,
+    canDelete: Boolean,
     onViewDetail: () -> Unit,
     onQuickStatus: () -> Unit,
     onEdit: () -> Unit,
@@ -334,18 +341,20 @@ private fun ReturnMobileCard(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("delete_btn_${item.returnNumber}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = "Hapus data",
-                            tint = StatusRejectedText,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_btn_${item.returnNumber}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Hapus data",
+                                tint = StatusRejectedText,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -354,7 +363,10 @@ private fun ReturnMobileCard(
 }
 
 @Composable
-private fun ReturnTableHeader(modifier: Modifier = Modifier) {
+private fun ReturnTableHeader(
+    canDelete: Boolean,
+    modifier: Modifier = Modifier
+) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
@@ -403,7 +415,7 @@ private fun ReturnTableHeader(modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White,
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(196.dp)
+                modifier = Modifier.width(if (canDelete) 196.dp else 148.dp)
             )
         }
     }
@@ -413,6 +425,7 @@ private fun ReturnTableHeader(modifier: Modifier = Modifier) {
 private fun ReturnTableRow(
     item: ReturnItem,
     striped: Boolean,
+    canDelete: Boolean,
     onViewDetail: () -> Unit,
     onQuickStatus: () -> Unit,
     onEdit: () -> Unit,
@@ -515,7 +528,7 @@ private fun ReturnTableRow(
             }
 
             Row(
-                modifier = Modifier.width(196.dp),
+                modifier = Modifier.width(if (canDelete) 196.dp else 148.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -549,15 +562,17 @@ private fun ReturnTableRow(
                         tint = RetailBlue
                     )
                 }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "Hapus data",
-                        tint = StatusRejectedText
-                    )
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Hapus data",
+                            tint = StatusRejectedText
+                        )
+                    }
                 }
             }
         }

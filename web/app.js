@@ -16,10 +16,10 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   writeBatch,
   where
@@ -54,9 +54,20 @@ const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: "select_account" });
 
+const MAIN_STORE_ID = "toko_utama";
+const MAIN_STORE_NAME = "Toko Utama";
+const ADMIN_EMAIL = "santopmkt6@gmail.com";
+const MAX_ALLOWED_MEMBERS = 25;
+const BATCH_CHUNK_SIZE = 400;
+const EMAIL_REGEX = /^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
 // State Aplikasi
 const state = {
   user: null,
+  accessStatus: "loading", // "loading" | "authorized" | "denied" | "error"
+  storeWorkspace: null,
+  isAdmin: false,
+  allowedEmails: [],
   returns: [],
   history: [],
   loading: true,
@@ -73,6 +84,7 @@ const state = {
   activeDeleteId: null,
   formPhotoBase64: "",
   sqlDialect: "mysql",
+  unsubStore: null,
   unsubReturns: null,
   unsubHistory: null
 };
@@ -81,13 +93,24 @@ const state = {
 const el = {
   authView: document.getElementById("auth-view"),
   appView: document.getElementById("app-view"),
+  noAccessView: document.getElementById("no-access-view"),
+  dashboardMain: document.getElementById("dashboard-main"),
+  noAccessEmail: document.getElementById("no-access-email"),
+  btnCopyUserEmail: document.getElementById("btn-copy-user-email"),
+  btnRetryAccess: document.getElementById("btn-retry-access"),
+  btnNoAccessSignOut: document.getElementById("btn-no-access-signout"),
+
   btnGoogleSignIn: document.getElementById("btn-google-signin"),
   btnGoogleSignInText: document.getElementById("btn-google-signin-text"),
   authError: document.getElementById("auth-error"),
+  roleBadge: document.getElementById("role-badge"),
+  storeNameLabel: document.getElementById("store-name-label"),
   syncPill: document.getElementById("sync-pill"),
   syncPillText: document.getElementById("sync-pill-text"),
   userAvatar: document.getElementById("user-avatar"),
   userName: document.getElementById("user-name"),
+  btnOpenTeam: document.getElementById("btn-open-team"),
+  teamCountBadge: document.getElementById("team-count-badge"),
   btnSignOut: document.getElementById("btn-signout"),
   btnOpenCreate: document.getElementById("btn-open-create"),
   btnOpenExport: document.getElementById("btn-open-export"),
@@ -169,6 +192,13 @@ const el = {
   btnExportPdf: document.getElementById("btn-export-pdf"),
   btnExportSql: document.getElementById("btn-export-sql"),
 
+  teamModal: document.getElementById("team-modal"),
+  teamMemberCount: document.getElementById("team-member-count"),
+  teamAddForm: document.getElementById("team-add-form"),
+  teamEmailInput: document.getElementById("team-email-input"),
+  btnAddMember: document.getElementById("btn-add-member"),
+  teamMemberList: document.getElementById("team-member-list"),
+
   toastContainer: document.getElementById("toast-container")
 };
 
@@ -214,12 +244,14 @@ document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
 });
 
 // Sample Seed Data (6 data contoh minimarket, identik dengan Android ReturnPresets)
-function createSampleReturns(userId, defaultStaffName) {
+function createSampleReturns(userId, defaultStaffName, ownerEmail, allowedEmails) {
   const today = todayEpochDay();
   const staff = (defaultStaffName || "").trim().slice(0, 80) || "Kasir Toko";
   return [
     {
       userId,
+      ownerEmail,
+      allowedEmails,
       returnNumber: `RTR-${formatCompactDate(today)}-001`,
       requestDateEpochDay: today,
       staffName: staff,
@@ -240,6 +272,8 @@ function createSampleReturns(userId, defaultStaffName) {
     },
     {
       userId,
+      ownerEmail,
+      allowedEmails,
       returnNumber: `RTR-${formatCompactDate(today)}-002`,
       requestDateEpochDay: today,
       staffName: "Rina Kasir",
@@ -260,6 +294,8 @@ function createSampleReturns(userId, defaultStaffName) {
     },
     {
       userId,
+      ownerEmail,
+      allowedEmails,
       returnNumber: `RTR-${formatCompactDate(today - 1)}-001`,
       requestDateEpochDay: today - 1,
       staffName: "Andi Gudang",
@@ -280,6 +316,8 @@ function createSampleReturns(userId, defaultStaffName) {
     },
     {
       userId,
+      ownerEmail,
+      allowedEmails,
       returnNumber: `RTR-${formatCompactDate(today - 2)}-001`,
       requestDateEpochDay: today - 2,
       staffName: "Andi Gudang",
@@ -300,6 +338,8 @@ function createSampleReturns(userId, defaultStaffName) {
     },
     {
       userId,
+      ownerEmail,
+      allowedEmails,
       returnNumber: `RTR-${formatCompactDate(today - 4)}-001`,
       requestDateEpochDay: today - 4,
       staffName: staff,
@@ -320,6 +360,8 @@ function createSampleReturns(userId, defaultStaffName) {
     },
     {
       userId,
+      ownerEmail,
+      allowedEmails,
       returnNumber: `RTR-${formatCompactDate(today - 6)}-001`,
       requestDateEpochDay: today - 6,
       staffName: "Rina Kasir",
@@ -341,9 +383,11 @@ function createSampleReturns(userId, defaultStaffName) {
   ];
 }
 
-function buildSampleHistoryEntries(userId, returnId, sample) {
+function buildSampleHistoryEntries(userId, returnId, sample, ownerEmail, allowedEmails) {
   const initialEntry = {
     userId,
+    ownerEmail,
+    allowedEmails,
     returnId,
     returnNumber: sample.returnNumber,
     previousStatus: "NONE",
@@ -360,6 +404,8 @@ function buildSampleHistoryEntries(userId, returnId, sample) {
       initialEntry,
       {
         userId,
+        ownerEmail,
+        allowedEmails,
         returnId,
         returnNumber: sample.returnNumber,
         previousStatus: "WAITING",
@@ -370,6 +416,8 @@ function buildSampleHistoryEntries(userId, returnId, sample) {
       },
       {
         userId,
+        ownerEmail,
+        allowedEmails,
         returnId,
         returnNumber: sample.returnNumber,
         previousStatus: "SENT_TO_SUPPLIER",
@@ -384,6 +432,8 @@ function buildSampleHistoryEntries(userId, returnId, sample) {
     initialEntry,
     {
       userId,
+      ownerEmail,
+      allowedEmails,
       returnId,
       returnNumber: sample.returnNumber,
       previousStatus: "WAITING",
@@ -395,55 +445,247 @@ function buildSampleHistoryEntries(userId, returnId, sample) {
   ];
 }
 
-async function ensureUserInitializedAndSeedIfNeeded(user) {
+function normalizeAllowedEmails(rawList) {
+  const cleaned = Array.from(
+    new Set(
+      (Array.isArray(rawList) ? rawList : [])
+        .map((e) => String(e || "").trim().toLowerCase())
+        .filter((e) => e.length > 0)
+    )
+  );
+  if (!cleaned.includes(ADMIN_EMAIL)) {
+    cleaned.unshift(ADMIN_EMAIL);
+  }
+  return cleaned.slice(0, MAX_ALLOWED_MEMBERS);
+}
+
+async function commitChunkedOps(ops) {
+  for (let i = 0; i < ops.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = ops.slice(i, i + BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    chunk.forEach((op) => {
+      if (op.type === "set") batch.set(op.ref, op.data);
+      else if (op.type === "update") batch.update(op.ref, op.data);
+      else if (op.type === "delete") batch.delete(op.ref);
+    });
+    await batch.commit();
+  }
+}
+
+function buildMigratedReturnPayload(uid, oldData, ownerEmail, allowedEmails) {
+  const qty = Math.max(1, Math.min(1000000, Math.trunc(Number(oldData.quantity || 1))));
+  const unitPrice = Math.max(0, Math.min(1000000000, Math.trunc(Number(oldData.unitPrice || 0))));
+  const epochDay = Math.max(0, Math.min(100000, Math.trunc(Number(oldData.requestDateEpochDay || todayEpochDay()))));
+  const validTypes = ["SUPPLIER", "CUSTOMER"];
+  const validStatuses = ["WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"];
+  const validRes = ["NONE", "REFUND", "EXCHANGE", "CREDIT_NOTE"];
+
+  const nowSec = Timestamp.now().seconds;
+  const createdAt =
+    oldData.createdAt && typeof oldData.createdAt.seconds === "number" && oldData.createdAt.seconds <= nowSec
+      ? oldData.createdAt
+      : serverTimestamp();
+
+  return {
+    userId: uid,
+    ownerEmail,
+    allowedEmails,
+    returnNumber: String(oldData.returnNumber || "RTR-MIGRASI").trim().slice(0, 40) || "RTR-MIGRASI",
+    requestDateEpochDay: epochDay,
+    staffName: String(oldData.staffName || "Kasir Toko").trim().slice(0, 80) || "Kasir Toko",
+    returnType: validTypes.includes(oldData.returnType) ? oldData.returnType : "SUPPLIER",
+    partnerName: String(oldData.partnerName || "-").trim().slice(0, 120) || "-",
+    itemName: String(oldData.itemName || "-").trim().slice(0, 150) || "-",
+    sku: String(oldData.sku || "-").trim().slice(0, 60) || "-",
+    quantity: qty,
+    unit: String(oldData.unit || "pcs").trim().slice(0, 30) || "pcs",
+    unitPrice,
+    totalValue: Math.min(100000000000, qty * unitPrice),
+    reason: String(oldData.reason || "Retur barang").trim().slice(0, 200) || "Retur barang",
+    status: validStatuses.includes(oldData.status) ? oldData.status : "WAITING",
+    notes: String(oldData.notes || "").trim().slice(0, 1000),
+    photoBase64: String(oldData.photoBase64 || "").slice(0, 250000),
+    resolutionType: validRes.includes(oldData.resolutionType) ? oldData.resolutionType : "NONE",
+    followUpNote: String(oldData.followUpNote || "").trim().slice(0, 500),
+    createdAt,
+    updatedAt: serverTimestamp()
+  };
+}
+
+function buildMigratedHistoryPayload(uid, oldData, ownerEmail, allowedEmails) {
+  const validPrev = ["NONE", "WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"];
+  const validNew = ["WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"];
+  const validRes = ["NONE", "REFUND", "EXCHANGE", "CREDIT_NOTE"];
+  const nowSec = Timestamp.now().seconds;
+  const changedAt =
+    oldData.changedAt && typeof oldData.changedAt.seconds === "number" && oldData.changedAt.seconds <= nowSec
+      ? oldData.changedAt
+      : serverTimestamp();
+
+  return {
+    userId: uid,
+    ownerEmail,
+    allowedEmails,
+    returnId: String(oldData.returnId || ""),
+    returnNumber: String(oldData.returnNumber || "RTR-MIGRASI").trim().slice(0, 40) || "RTR-MIGRASI",
+    previousStatus: validPrev.includes(oldData.previousStatus) ? oldData.previousStatus : "NONE",
+    newStatus: validNew.includes(oldData.newStatus) ? oldData.newStatus : "WAITING",
+    resolutionType: validRes.includes(oldData.resolutionType) ? oldData.resolutionType : "NONE",
+    followUpNote: String(oldData.followUpNote || "").trim().slice(0, 500),
+    changedBy: String(oldData.changedBy || "Kasir Toko").trim().slice(0, 80) || "Kasir Toko",
+    changedAt
+  };
+}
+
+async function ensureMainStoreAndMigrateIfNeeded(user) {
   const uid = user.uid;
-  const userDocRef = doc(db, "users", uid);
-  const snapshot = await getDoc(userDocRef);
-  if (snapshot.exists() && snapshot.data()?.seededSampleData === true) {
-    return;
+  const emailLower = String(user.email || "").trim().toLowerCase();
+  if (!emailLower) {
+    return { status: "denied", userEmail: "" };
   }
 
-  const returnsCol = collection(db, "users", uid, "returns");
-  const historyCol = collection(db, "users", uid, "return_history");
-  const existingReturns = await getDocs(query(returnsCol, limit(1)));
-  const safeDisplayName = (user.displayName || "").trim().slice(0, 100);
+  const isAdmin = emailLower === ADMIN_EMAIL;
+  const storeRef = doc(db, "stores", MAIN_STORE_ID);
+  const storeReturnsCol = collection(db, "stores", MAIN_STORE_ID, "returns");
+  const storeHistoryCol = collection(db, "stores", MAIN_STORE_ID, "return_history");
 
-  if (!snapshot.exists()) {
-    await setDoc(userDocRef, {
-      userId: uid,
-      displayName: safeDisplayName,
-      seededSampleData: true,
+  if (!isAdmin) {
+    try {
+      const snap = await getDoc(storeRef);
+      if (!snap.exists()) {
+        return { status: "denied", userEmail: emailLower };
+      }
+      const data = snap.data() || {};
+      const allowed = normalizeAllowedEmails(data.allowedEmails);
+      if (!allowed.includes(emailLower)) {
+        return { status: "denied", userEmail: emailLower };
+      }
+      return { status: "authorized", isAdmin: false, store: data, allowedEmails: allowed };
+    } catch (err) {
+      if (err?.code === "permission-denied") {
+        return { status: "denied", userEmail: emailLower };
+      }
+      throw err;
+    }
+  }
+
+  // Admin Toko Utama bootstrap & legacy migration
+  const safeDisplayName = (user.displayName || "").trim().slice(0, 100);
+  let snap = await getDoc(storeRef);
+  let workspace;
+
+  if (!snap.exists()) {
+    const initialMembers = [ADMIN_EMAIL];
+    await setDoc(storeRef, {
+      storeId: MAIN_STORE_ID,
+      storeName: MAIN_STORE_NAME,
+      ownerUid: uid,
+      ownerEmail: ADMIN_EMAIL,
+      allowedEmails: initialMembers,
+      migratedLegacyReturns: false,
+      seededSampleData: false,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
-  } else {
-    await updateDoc(userDocRef, {
+    snap = await getDoc(storeRef);
+  }
+
+  workspace = snap.data() || {
+    storeId: MAIN_STORE_ID,
+    storeName: MAIN_STORE_NAME,
+    ownerUid: uid,
+    ownerEmail: ADMIN_EMAIL,
+    allowedEmails: [ADMIN_EMAIL],
+    migratedLegacyReturns: false,
+    seededSampleData: false
+  };
+
+  const normalizedAllowed = normalizeAllowedEmails(workspace.allowedEmails);
+
+  if (workspace.migratedLegacyReturns !== true) {
+    const existingStoreReturns = await getDocs(
+      query(storeReturnsCol, where("allowedEmails", "array-contains", ADMIN_EMAIL), limit(1))
+    );
+    const legacyReturnsSnap = await getDocs(collection(db, "users", uid, "returns"));
+    const legacyHistorySnap = await getDocs(collection(db, "users", uid, "return_history"));
+
+    if (!legacyReturnsSnap.empty && existingStoreReturns.empty) {
+      const ops = [];
+      let migratedCount = 0;
+      legacyReturnsSnap.forEach((oldDoc) => {
+        const d = oldDoc.data();
+        if (d && d.returnNumber) {
+          ops.push({
+            type: "set",
+            ref: doc(storeReturnsCol, oldDoc.id),
+            data: buildMigratedReturnPayload(uid, d, ADMIN_EMAIL, normalizedAllowed)
+          });
+          migratedCount++;
+        }
+      });
+      legacyHistorySnap.forEach((oldHistDoc) => {
+        const d = oldHistDoc.data();
+        if (d && d.returnId) {
+          ops.push({
+            type: "set",
+            ref: doc(storeHistoryCol, oldHistDoc.id),
+            data: buildMigratedHistoryPayload(uid, d, ADMIN_EMAIL, normalizedAllowed)
+          });
+        }
+      });
+      await commitChunkedOps(ops);
+      if (migratedCount > 0) {
+        showToast(`${migratedCount} data retur lama disalin ke Toko Utama.`, "success");
+      }
+    } else if (existingStoreReturns.empty && workspace.seededSampleData !== true) {
+      const ops = [];
+      const samples = createSampleReturns(uid, safeDisplayName, ADMIN_EMAIL, normalizedAllowed);
+      samples.forEach((sample) => {
+        const docRef = doc(storeReturnsCol);
+        ops.push({
+          type: "set",
+          ref: docRef,
+          data: {
+            ...sample,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          }
+        });
+        buildSampleHistoryEntries(uid, docRef.id, sample, ADMIN_EMAIL, normalizedAllowed).forEach((hist) => {
+          ops.push({
+            type: "set",
+            ref: doc(storeHistoryCol),
+            data: {
+              ...hist,
+              changedAt: serverTimestamp()
+            }
+          });
+        });
+      });
+      await commitChunkedOps(ops);
+      showToast("6 contoh data retur minimarket siap digunakan di Toko Utama.", "success");
+    }
+
+    await updateDoc(storeRef, {
+      allowedEmails: normalizedAllowed,
+      migratedLegacyReturns: true,
       seededSampleData: true,
       updatedAt: serverTimestamp()
     });
+    workspace = {
+      ...workspace,
+      allowedEmails: normalizedAllowed,
+      migratedLegacyReturns: true,
+      seededSampleData: true
+    };
   }
 
-  if (existingReturns.empty) {
-    const samples = createSampleReturns(uid, safeDisplayName);
-    const batch = writeBatch(db);
-    samples.forEach((sample) => {
-      const docRef = doc(returnsCol);
-      batch.set(docRef, {
-        ...sample,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
-      buildSampleHistoryEntries(uid, docRef.id, sample).forEach((hist) => {
-        const histRef = doc(historyCol);
-        batch.set(histRef, {
-          ...hist,
-          changedAt: serverTimestamp()
-        });
-      });
-    });
-    await batch.commit();
-    showToast("6 contoh data retur minimarket siap digunakan.", "success");
-  }
+  return {
+    status: "authorized",
+    isAdmin: true,
+    store: workspace,
+    allowedEmails: normalizedAllowed
+  };
 }
 
 // Auth Handling
@@ -552,13 +794,37 @@ function mapAuthError(err) {
   return err?.message || "Gagal masuk dengan akun Google.";
 }
 
-el.btnSignOut.addEventListener("click", async () => {
+async function handleSignOut() {
   stopListeners();
   await signOut(auth);
-  showToast("Berhasil keluar dari akun toko.");
+  showToast("Berhasil keluar dari akun Google.");
+}
+
+el.btnSignOut.addEventListener("click", handleSignOut);
+el.btnNoAccessSignOut.addEventListener("click", handleSignOut);
+
+el.btnCopyUserEmail.addEventListener("click", async () => {
+  const email = (state.user?.email || "").trim().toLowerCase();
+  if (!email) return;
+  const ok = await copyTextSafe(email);
+  if (ok) {
+    el.btnCopyUserEmail.textContent = "Tersalin ✓";
+    showToast(`Email ${email} berhasil disalin.`, "success");
+    setTimeout(() => {
+      if (el.btnCopyUserEmail.isConnected) el.btnCopyUserEmail.textContent = "Salin Email";
+    }, 2200);
+  }
+});
+
+el.btnRetryAccess.addEventListener("click", () => {
+  if (state.user) initializeSessionWorkspace(state.user);
 });
 
 function stopListeners() {
+  if (typeof state.unsubStore === "function") {
+    state.unsubStore();
+    state.unsubStore = null;
+  }
   if (typeof state.unsubReturns === "function") {
     state.unsubReturns();
     state.unsubReturns = null;
@@ -566,6 +832,63 @@ function stopListeners() {
   if (typeof state.unsubHistory === "function") {
     state.unsubHistory();
     state.unsubHistory = null;
+  }
+}
+
+function updateHeaderRoleUi() {
+  const authorized = state.accessStatus === "authorized";
+  el.storeNameLabel.textContent = state.storeWorkspace?.storeName || MAIN_STORE_NAME;
+  el.btnOpenExport.classList.toggle("hidden", !authorized);
+  el.btnOpenCreate.classList.toggle("hidden", !authorized);
+  el.btnOpenTeam.classList.toggle("hidden", !(authorized && state.isAdmin));
+  el.roleBadge.classList.toggle("hidden", !authorized);
+
+  if (authorized) {
+    el.roleBadge.textContent = state.isAdmin ? "Admin Toko" : "Staf Kasir";
+    el.roleBadge.classList.toggle("staff", !state.isAdmin);
+    el.teamCountBadge.textContent = String(state.allowedEmails.length || 1);
+  }
+
+  el.noAccessView.classList.toggle("hidden", state.accessStatus !== "denied");
+  el.dashboardMain.classList.toggle("hidden", state.accessStatus === "denied");
+}
+
+async function initializeSessionWorkspace(user) {
+  stopListeners();
+  const emailLower = String(user.email || "").trim().toLowerCase();
+  state.accessStatus = "loading";
+  state.loading = true;
+  state.loadError = null;
+  state.returns = [];
+  state.history = [];
+  state.storeWorkspace = null;
+  state.isAdmin = emailLower === ADMIN_EMAIL;
+  state.allowedEmails = [];
+  el.noAccessEmail.textContent = emailLower || "(Email tidak tersedia)";
+  updateHeaderRoleUi();
+  renderDashboard();
+
+  try {
+    const res = await ensureMainStoreAndMigrateIfNeeded(user);
+    if (res.status === "denied") {
+      state.accessStatus = "denied";
+      state.loading = false;
+      updateHeaderRoleUi();
+      return;
+    }
+
+    state.accessStatus = "authorized";
+    state.isAdmin = res.isAdmin;
+    state.storeWorkspace = res.store;
+    state.allowedEmails = res.allowedEmails;
+    updateHeaderRoleUi();
+    startFirestoreListeners(emailLower);
+  } catch (err) {
+    state.accessStatus = "error";
+    state.loading = false;
+    state.loadError = err?.message || "Gagal menginisialisasi ruang kerja Toko Utama.";
+    updateHeaderRoleUi();
+    renderDashboard();
   }
 }
 
@@ -592,41 +915,72 @@ onAuthStateChanged(auth, async (user) => {
     el.userAvatar.textContent = displayName.charAt(0).toUpperCase();
   }
 
-  state.loading = true;
-  state.loadError = null;
-  renderDashboard();
-
-  try {
-    await ensureUserInitializedAndSeedIfNeeded(user);
-    startFirestoreListeners(user.uid);
-  } catch (err) {
-    state.loading = false;
-    state.loadError = err?.message || "Gagal menginisialisasi database Firestore.";
-    renderDashboard();
-  }
+  await initializeSessionWorkspace(user);
 });
 
-function startFirestoreListeners(uid) {
+function startFirestoreListeners(emailLower) {
+  const storeRef = doc(db, "stores", MAIN_STORE_ID);
   const returnsQuery = query(
-    collection(db, "users", uid, "returns"),
-    orderBy("requestDateEpochDay", "desc")
+    collection(db, "stores", MAIN_STORE_ID, "returns"),
+    where("allowedEmails", "array-contains", emailLower)
   );
   const historyQuery = query(
-    collection(db, "users", uid, "return_history"),
-    orderBy("changedAt", "desc")
+    collection(db, "stores", MAIN_STORE_ID, "return_history"),
+    where("allowedEmails", "array-contains", emailLower)
+  );
+
+  state.unsubStore = onSnapshot(
+    storeRef,
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        if (!state.isAdmin) {
+          stopListeners();
+          state.accessStatus = "denied";
+          updateHeaderRoleUi();
+        }
+        return;
+      }
+      const data = snapshot.data() || {};
+      const allowed = normalizeAllowedEmails(data.allowedEmails);
+      state.storeWorkspace = data;
+      state.allowedEmails = allowed;
+      if (!state.isAdmin && !allowed.includes(emailLower)) {
+        stopListeners();
+        state.accessStatus = "denied";
+        updateHeaderRoleUi();
+        return;
+      }
+      updateHeaderRoleUi();
+      if (!el.teamModal.classList.contains("hidden")) {
+        renderTeamMembersModal();
+      }
+    },
+    (err) => {
+      if (err?.code === "permission-denied" && !state.isAdmin) {
+        stopListeners();
+        state.accessStatus = "denied";
+        updateHeaderRoleUi();
+      }
+    }
   );
 
   state.unsubReturns = onSnapshot(
     returnsQuery,
     (snapshot) => {
-      state.returns = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.returns = snapshot.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => {
+          const dateDiff = Number(b.requestDateEpochDay || 0) - Number(a.requestDateEpochDay || 0);
+          if (dateDiff !== 0) return dateDiff;
+          return String(b.returnNumber || "").localeCompare(String(a.returnNumber || ""));
+        });
       state.loading = false;
       state.loadError = null;
       renderDashboard();
     },
     (error) => {
       state.loading = false;
-      state.loadError = error?.message || "Gagal memuat data retur dari Firestore.";
+      state.loadError = error?.message || "Gagal memuat data retur Toko Utama.";
       renderDashboard();
     }
   );
@@ -634,7 +988,9 @@ function startFirestoreListeners(uid) {
   state.unsubHistory = onSnapshot(
     historyQuery,
     (snapshot) => {
-      state.history = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      state.history = snapshot.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.changedAt?.seconds || 0) - (a.changedAt?.seconds || 0));
       if (!el.detailModal.classList.contains("hidden") && state.activeDetailId) {
         const item = state.returns.find((r) => r.id === state.activeDetailId);
         if (item) renderDetailModalContent(item);
@@ -774,6 +1130,9 @@ function renderStatusBadgeHtml(status) {
 function renderDesktopTable(filtered) {
   el.returnsTableBody.innerHTML = filtered.map((item) => {
     const typeInfo = RETURN_TYPE_LABELS[item.returnType] || RETURN_TYPE_LABELS.SUPPLIER;
+    const deleteBtn = state.isAdmin
+      ? `<button type="button" class="icon-btn danger" title="Hapus Data" data-action="delete" data-id="${escapeHtml(item.id)}">🗑</button>`
+      : "";
     return `
       <tr>
         <td>
@@ -801,7 +1160,7 @@ function renderDesktopTable(filtered) {
             <button type="button" class="icon-btn" title="Lihat Detail & Riwayat" data-action="detail" data-id="${escapeHtml(item.id)}">👁</button>
             <button type="button" class="icon-btn" title="Ubah Status Cepat" data-action="status" data-id="${escapeHtml(item.id)}">↻</button>
             <button type="button" class="icon-btn" title="Edit Data Retur" data-action="edit" data-id="${escapeHtml(item.id)}">✎</button>
-            <button type="button" class="icon-btn danger" title="Hapus Data" data-action="delete" data-id="${escapeHtml(item.id)}">🗑</button>
+            ${deleteBtn}
           </div>
         </td>
       </tr>
@@ -812,6 +1171,9 @@ function renderDesktopTable(filtered) {
 function renderMobileCards(filtered) {
   el.returnsMobileList.innerHTML = filtered.map((item) => {
     const typeInfo = RETURN_TYPE_LABELS[item.returnType] || RETURN_TYPE_LABELS.SUPPLIER;
+    const deleteBtn = state.isAdmin
+      ? `<button type="button" class="icon-btn danger" data-action="delete" data-id="${escapeHtml(item.id)}" aria-label="Hapus">🗑</button>`
+      : "";
     return `
       <article class="return-card">
         <div class="return-card-head">
@@ -837,7 +1199,7 @@ function renderMobileCards(filtered) {
             <button type="button" class="btn btn-outline" style="min-height:36px;padding:6px 10px;" data-action="detail" data-id="${escapeHtml(item.id)}">Detail</button>
             <button type="button" class="btn btn-outline" style="min-height:36px;padding:6px 10px;" data-action="status" data-id="${escapeHtml(item.id)}">Status</button>
             <button type="button" class="icon-btn" data-action="edit" data-id="${escapeHtml(item.id)}" aria-label="Edit">✎</button>
-            <button type="button" class="icon-btn danger" data-action="delete" data-id="${escapeHtml(item.id)}" aria-label="Hapus">🗑</button>
+            ${deleteBtn}
           </div>
         </div>
       </article>
@@ -916,11 +1278,7 @@ el.btnResetFilters.addEventListener("click", () => {
 
 el.stateActionBtn.addEventListener("click", () => {
   if (state.user) {
-    stopListeners();
-    state.loading = true;
-    state.loadError = null;
-    renderDashboard();
-    startFirestoreListeners(state.user.uid);
+    initializeSessionWorkspace(state.user);
   }
 });
 
@@ -1057,9 +1415,24 @@ function openEditModal(item) {
   openModal("form-modal");
 }
 
+async function fetchActiveStoreMembership() {
+  const storeSnap = await getDoc(doc(db, "stores", MAIN_STORE_ID));
+  if (!storeSnap.exists()) {
+    throw new Error("Ruang kerja Toko Utama tidak ditemukan.");
+  }
+  const data = storeSnap.data() || {};
+  const ownerEmail = String(data.ownerEmail || ADMIN_EMAIL).trim().toLowerCase();
+  const allowedEmails = normalizeAllowedEmails(data.allowedEmails);
+  const caller = String(state.user?.email || "").trim().toLowerCase();
+  if (!allowedEmails.includes(caller)) {
+    throw new Error("Akun Anda belum terdaftar di Toko Utama.");
+  }
+  return { ownerEmail, allowedEmails };
+}
+
 el.returnForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!state.user) return;
+  if (!state.user || state.accessStatus !== "authorized") return;
   const uid = state.user.uid;
 
   const returnNumber = el.fReturnNumber.value.trim().slice(0, 40);
@@ -1082,7 +1455,6 @@ el.returnForm.addEventListener("submit", async (e) => {
   const notes = el.fNotes.value.trim().slice(0, 1000);
   const photoBase64 = (state.formPhotoBase64 || "").slice(0, 250000);
 
-  // Validasi ketat mengikuti firestore.rules
   if (returnNumber.length < 3) return showToast("Nomor retur minimal 3 karakter.", "error");
   if (!staffName || !partnerName || !itemName || !sku || !reason) {
     return showToast("Lengkapi semua kolom wajib terlebih dahulu.", "error");
@@ -1096,15 +1468,18 @@ el.returnForm.addEventListener("submit", async (e) => {
 
   el.btnSaveReturn.disabled = true;
   try {
+    const { ownerEmail, allowedEmails } = await fetchActiveStoreMembership();
     const batch = writeBatch(db);
-    const returnsCol = collection(db, "users", uid, "returns");
-    const historyCol = collection(db, "users", uid, "return_history");
+    const returnsCol = collection(db, "stores", MAIN_STORE_ID, "returns");
+    const historyCol = collection(db, "stores", MAIN_STORE_ID, "return_history");
 
     if (!state.editingId) {
       const docRef = doc(returnsCol);
       const histRef = doc(historyCol);
       batch.set(docRef, {
         userId: uid,
+        ownerEmail,
+        allowedEmails,
         returnNumber,
         requestDateEpochDay,
         staffName,
@@ -1127,6 +1502,8 @@ el.returnForm.addEventListener("submit", async (e) => {
       });
       batch.set(histRef, {
         userId: uid,
+        ownerEmail,
+        allowedEmails,
         returnId: docRef.id,
         returnNumber,
         previousStatus: "NONE",
@@ -1137,7 +1514,7 @@ el.returnForm.addEventListener("submit", async (e) => {
         changedAt: serverTimestamp()
       });
       await batch.commit();
-      showToast("Data retur berhasil disimpan ke cloud.", "success");
+      showToast("Data retur berhasil disimpan ke Toko Utama.", "success");
     } else {
       const existing = state.returns.find((r) => r.id === state.editingId);
       const docRef = doc(returnsCol, state.editingId);
@@ -1165,6 +1542,8 @@ el.returnForm.addEventListener("submit", async (e) => {
         const histRef = doc(historyCol);
         batch.set(histRef, {
           userId: uid,
+          ownerEmail,
+          allowedEmails,
           returnId: state.editingId,
           returnNumber,
           previousStatus: existing.status,
@@ -1176,7 +1555,7 @@ el.returnForm.addEventListener("submit", async (e) => {
         });
       }
       await batch.commit();
-      showToast("Perubahan data retur tersinkron ke cloud.", "success");
+      showToast("Perubahan data retur tersinkron ke Toko Utama.", "success");
     }
 
     closeModal("form-modal");
@@ -1292,7 +1671,7 @@ function openStatusModal(item) {
 
 el.statusForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!state.user || !state.activeStatusId) return;
+  if (!state.user || state.accessStatus !== "authorized" || !state.activeStatusId) return;
   const uid = state.user.uid;
   const item = state.returns.find((r) => r.id === state.activeStatusId);
   if (!item) return;
@@ -1304,9 +1683,10 @@ el.statusForm.addEventListener("submit", async (e) => {
 
   el.btnSaveStatus.disabled = true;
   try {
+    const { ownerEmail, allowedEmails } = await fetchActiveStoreMembership();
     const batch = writeBatch(db);
-    const docRef = doc(db, "users", uid, "returns", item.id);
-    const histRef = doc(collection(db, "users", uid, "return_history"));
+    const docRef = doc(db, "stores", MAIN_STORE_ID, "returns", item.id);
+    const histRef = doc(collection(db, "stores", MAIN_STORE_ID, "return_history"));
 
     batch.update(docRef, {
       status: newStatus,
@@ -1316,6 +1696,8 @@ el.statusForm.addEventListener("submit", async (e) => {
     });
     batch.set(histRef, {
       userId: uid,
+      ownerEmail,
+      allowedEmails,
       returnId: item.id,
       returnNumber: item.returnNumber,
       previousStatus: item.status || "WAITING",
@@ -1336,8 +1718,11 @@ el.statusForm.addEventListener("submit", async (e) => {
   }
 });
 
-// Delete Confirmation Modal
+// Delete Confirmation Modal (Admin Only)
 function openDeleteModal(item) {
+  if (!state.isAdmin) {
+    return showToast("Hanya Admin Toko Utama yang boleh menghapus data retur.", "error");
+  }
   state.activeDeleteId = item.id;
   el.deleteModalDesc.textContent =
     `Hapus retur ${item.returnNumber} (${item.itemName}) beserta riwayat statusnya secara permanen dari semua perangkat?`;
@@ -1345,20 +1730,26 @@ function openDeleteModal(item) {
 }
 
 el.btnConfirmDelete.addEventListener("click", async () => {
-  if (!state.user || !state.activeDeleteId) return;
-  const uid = state.user.uid;
+  if (!state.user || !state.isAdmin || !state.activeDeleteId) return;
   const targetId = state.activeDeleteId;
+  const callerEmail = String(state.user.email || "").trim().toLowerCase();
   el.btnConfirmDelete.disabled = true;
 
   try {
-    const docRef = doc(db, "users", uid, "returns", targetId);
-    const histSnap = await getDocs(
-      query(collection(db, "users", uid, "return_history"), where("returnId", "==", targetId))
+    const docRef = doc(db, "stores", MAIN_STORE_ID, "returns", targetId);
+    const allHistSnap = await getDocs(
+      query(
+        collection(db, "stores", MAIN_STORE_ID, "return_history"),
+        where("allowedEmails", "array-contains", callerEmail)
+      )
     );
-    const batch = writeBatch(db);
-    batch.delete(docRef);
-    histSnap.forEach((hDoc) => batch.delete(hDoc.ref));
-    await batch.commit();
+    const ops = [{ type: "delete", ref: docRef }];
+    allHistSnap.forEach((hDoc) => {
+      if (hDoc.data()?.returnId === targetId) {
+        ops.push({ type: "delete", ref: hDoc.ref });
+      }
+    });
+    await commitChunkedOps(ops);
 
     closeModal("delete-modal");
     showToast("Data retur berhasil dihapus.", "success");
@@ -1366,6 +1757,127 @@ el.btnConfirmDelete.addEventListener("click", async () => {
     showToast(`Gagal menghapus data: ${err.message}`, "error");
   } finally {
     el.btnConfirmDelete.disabled = false;
+  }
+});
+
+// Manajemen Anggota Toko Utama (Admin Only)
+async function syncAllowedEmailsEverywhereWeb(updatedAllowed) {
+  const normalized = normalizeAllowedEmails(updatedAllowed);
+  await updateDoc(doc(db, "stores", MAIN_STORE_ID), {
+    allowedEmails: normalized,
+    updatedAt: serverTimestamp()
+  });
+
+  const returnsSnap = await getDocs(
+    query(
+      collection(db, "stores", MAIN_STORE_ID, "returns"),
+      where("allowedEmails", "array-contains", ADMIN_EMAIL)
+    )
+  );
+  const histSnap = await getDocs(
+    query(
+      collection(db, "stores", MAIN_STORE_ID, "return_history"),
+      where("allowedEmails", "array-contains", ADMIN_EMAIL)
+    )
+  );
+
+  const ops = [];
+  returnsSnap.forEach((d) => {
+    ops.push({
+      type: "update",
+      ref: d.ref,
+      data: { allowedEmails: normalized, updatedAt: serverTimestamp() }
+    });
+  });
+  histSnap.forEach((d) => {
+    ops.push({
+      type: "update",
+      ref: d.ref,
+      data: { allowedEmails: normalized }
+    });
+  });
+  await commitChunkedOps(ops);
+  state.allowedEmails = normalized;
+  updateHeaderRoleUi();
+}
+
+function renderTeamMembersModal() {
+  const members = state.allowedEmails.length > 0 ? state.allowedEmails : [ADMIN_EMAIL];
+  el.teamMemberCount.textContent = `${members.length}/${MAX_ALLOWED_MEMBERS} akun Google terhubung`;
+  el.teamMemberList.innerHTML = members
+    .map((email) => {
+      const isOwner = email === ADMIN_EMAIL;
+      return `
+        <div class="team-member-row ${isOwner ? "owner" : ""}">
+          <div>
+            <div class="team-member-email">${escapeHtml(email)}</div>
+            <div class="team-member-role">${
+              isOwner
+                ? "Admin Toko Utama (Akses Penuh)"
+                : "Kasir / Staf (Catat & Edit, Tanpa Hapus)"
+            }</div>
+          </div>
+          ${
+            isOwner
+              ? ""
+              : `<button type="button" class="btn btn-outline" style="min-height:36px;padding:6px 10px;color:var(--status-rejected-text);" data-remove-member="${escapeHtml(email)}">Cabut</button>`
+          }
+        </div>
+      `;
+    })
+    .join("");
+}
+
+el.btnOpenTeam.addEventListener("click", () => {
+  if (!state.isAdmin) return;
+  renderTeamMembersModal();
+  openModal("team-modal");
+});
+
+el.teamAddForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.isAdmin) return;
+  const email = el.teamEmailInput.value.trim().toLowerCase();
+  if (!EMAIL_REGEX.test(email)) {
+    return showToast("Format email Google tidak valid.", "error");
+  }
+  if (state.allowedEmails.includes(email)) {
+    return showToast(`Email ${email} sudah terdaftar.`, "error");
+  }
+  if (state.allowedEmails.length >= MAX_ALLOWED_MEMBERS) {
+    return showToast(`Maksimal ${MAX_ALLOWED_MEMBERS} anggota kasir/staf.`, "error");
+  }
+
+  el.btnAddMember.disabled = true;
+  try {
+    await syncAllowedEmailsEverywhereWeb([...state.allowedEmails, email]);
+    el.teamEmailInput.value = "";
+    renderTeamMembersModal();
+    showToast(`Email ${email} ditambahkan ke Toko Utama.`, "success");
+  } catch (err) {
+    showToast(`Gagal menambah anggota: ${err.message}`, "error");
+  } finally {
+    el.btnAddMember.disabled = false;
+  }
+});
+
+el.teamMemberList.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-remove-member]");
+  if (!btn || !state.isAdmin) return;
+  const emailToRemove = btn.dataset.removeMember;
+  if (!emailToRemove || emailToRemove === ADMIN_EMAIL) return;
+  if (!window.confirm(`Cabut akses kasir ${emailToRemove} dari Toko Utama?`)) return;
+
+  btn.disabled = true;
+  try {
+    const nextList = state.allowedEmails.filter((item) => item !== emailToRemove);
+    await syncAllowedEmailsEverywhereWeb(nextList);
+    renderTeamMembersModal();
+    showToast(`Akses ${emailToRemove} dicabut dari Toko Utama.`, "success");
+  } catch (err) {
+    showToast(`Gagal mencabut akses: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
   }
 });
 

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
@@ -94,6 +95,11 @@ import com.example.util.DateUtil
 fun ReturTopHeader(
     userName: String,
     userEmail: String?,
+    storeName: String,
+    isAuthorized: Boolean,
+    isAdmin: Boolean,
+    memberCount: Int,
+    onTeamClick: () -> Unit,
     onExportClick: () -> Unit,
     onSignOutClick: () -> Unit
 ) {
@@ -128,15 +134,35 @@ fun ReturTopHeader(
                         modifier = Modifier.size(22.dp)
                     )
                 }
-                Column {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = RetailBlueDark,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val subtitle = userName.ifBlank { userEmail ?: stringResource(R.string.app_subtitle) }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = RetailBlueDark,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isAuthorized) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isAdmin) RetailBlueLight else StatusSentBg
+                            ) {
+                                Text(
+                                    text = if (isAdmin) "Admin Toko" else "Staf Kasir",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isAdmin) RetailBlueDark else StatusSentText,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    val accountLabel = userName.ifBlank { userEmail ?: stringResource(R.string.app_subtitle) }
+                    val subtitle = if (isAuthorized) "$storeName • $accountLabel" else accountLabel
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
@@ -149,30 +175,60 @@ fun ReturTopHeader(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Surface(
-                    onClick = onExportClick,
-                    shape = RoundedCornerShape(10.dp),
-                    color = RetailBlueLight,
-                    modifier = Modifier.testTag("export_report_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (isAuthorized && isAdmin) {
+                    Surface(
+                        onClick = onTeamClick,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, BorderHairline),
+                        modifier = Modifier.testTag("store_team_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.FileDownload,
-                            contentDescription = "Ekspor & Cetak",
-                            tint = RetailBlueDark,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Ekspor",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = RetailBlueDark
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Group,
+                                contentDescription = "Anggota Toko Utama",
+                                tint = RetailBlueDark,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Anggota ($memberCount)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = RetailBlueDark
+                            )
+                        }
+                    }
+                }
+
+                if (isAuthorized) {
+                    Surface(
+                        onClick = onExportClick,
+                        shape = RoundedCornerShape(10.dp),
+                        color = RetailBlueLight,
+                        modifier = Modifier.testTag("export_report_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FileDownload,
+                                contentDescription = "Ekspor & Cetak",
+                                tint = RetailBlueDark,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Ekspor",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = RetailBlueDark
+                            )
+                        }
                     }
                 }
 

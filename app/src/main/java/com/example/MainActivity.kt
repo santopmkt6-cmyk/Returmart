@@ -59,10 +59,11 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
         )
     } else {
         val uid = user.uid
+        val userEmail = user.email ?: ""
         val displayName = user.displayName ?: user.email?.substringBefore('@') ?: "Kasir Toko"
-        key(uid) {
+        key(uid, userEmail) {
             val viewModel: ReturViewModel = viewModel(
-                key = uid,
+                key = "${uid}_$userEmail",
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -73,6 +74,7 @@ fun AppNavigation(auth: FirebaseAuth = Firebase.auth) {
                         ReturViewModel(
                             repository = ReturnRepository(db, auth),
                             currentUserId = uid,
+                            currentUserEmail = userEmail,
                             currentUserName = displayName
                         )
                     }

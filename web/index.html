@@ -66,9 +66,12 @@
             </svg>
           </div>
           <div>
-            <h1 class="brand-title">ReturMart Online</h1>
+            <div class="brand-title-row">
+              <h1 class="brand-title">ReturMart Online</h1>
+              <span id="role-badge" class="role-badge hidden">Staf Kasir</span>
+            </div>
             <div class="brand-subtitle">
-              <span>Monitoring Retur Toko</span>
+              <span id="store-name-label">Toko Utama</span>
               <span id="sync-pill" class="sync-pill">
                 <span class="sync-dot"></span>
                 <span id="sync-pill-text">Sinkron Real-Time</span>
@@ -78,10 +81,13 @@
         </div>
 
         <div class="topbar-actions">
-          <div class="user-chip" title="Akun Google toko aktif">
+          <div class="user-chip" title="Akun Google aktif">
             <div id="user-avatar" class="user-avatar">R</div>
             <span id="user-name">Akun Toko</span>
           </div>
+          <button id="btn-open-team" type="button" class="btn btn-outline hidden">
+            Anggota (<span id="team-count-badge">1</span>)
+          </button>
           <button id="btn-open-export" type="button" class="btn btn-outline">
             Ekspor / Cetak
           </button>
@@ -95,7 +101,34 @@
       </div>
     </header>
 
-    <main class="main-content">
+    <!-- Layar Menunggu Izin Admin Toko Utama -->
+    <section id="no-access-view" class="no-access-wrapper hidden" aria-label="Menunggu Izin Toko Utama">
+      <div class="no-access-card">
+        <div class="no-access-icon" aria-hidden="true">🔒</div>
+        <h2>Akses Toko Utama Belum Diaktifkan</h2>
+        <p>
+          Akun Google Anda belum terdaftar dalam daftar kasir/staf <strong>Toko Utama</strong>.
+          Minta Admin Toko Utama (<code class="mono">santopmkt6@gmail.com</code>) untuk menambahkan email berikut di menu <strong>Anggota Toko</strong>:
+        </p>
+        <div class="domain-copy-row" style="border-color: var(--border-hairline); background: var(--subtle-surface);">
+          <span id="no-access-email" class="domain-copy-value">-</span>
+          <button id="btn-copy-user-email" type="button" class="btn-copy-domain">Salin Email</button>
+        </div>
+        <div class="no-access-note">
+          Website tidak akan membuat data demo kosong untuk akun baru. Setelah email Anda didaftarkan oleh Admin, tekan tombol <strong>Periksa Izin Lagi</strong> di bawah.
+        </div>
+        <div class="no-access-actions">
+          <button id="btn-retry-access" type="button" class="btn btn-primary" style="width:100%;">
+            Periksa Izin Lagi
+          </button>
+          <button id="btn-no-access-signout" type="button" class="btn btn-outline" style="width:100%;">
+            Keluar / Ganti Akun Google
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <main id="dashboard-main" class="main-content">
       <!-- KPI Cards -->
       <section class="kpi-grid" aria-label="Ringkasan Status Retur">
         <article class="kpi-card" style="--kpi-accent: #1565C0;">
@@ -475,6 +508,43 @@
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline" data-close-modal="export-modal">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Anggota Toko Utama (Khusus Admin) -->
+  <div id="team-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="team-modal-title">
+    <div class="modal-panel sm">
+      <div class="modal-header">
+        <div>
+          <h2 id="team-modal-title">Anggota Toko Utama</h2>
+          <div id="team-member-count" class="cell-sub">1/25 akun Google terhubung</div>
+        </div>
+        <button type="button" class="icon-btn" data-close-modal="team-modal" aria-label="Tutup">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="team-info-banner">
+          Email kasir atau staf yang ditambahkan dapat langsung melihat, mencatat, dan memperbarui retur <strong>Toko Utama</strong> dari Android maupun Web. Hanya Admin yang berhak menghapus data retur.
+        </div>
+
+        <form id="team-add-form" class="team-add-row">
+          <input
+            id="team-email-input"
+            type="email"
+            class="input"
+            placeholder="Contoh: kasir1@gmail.com"
+            required
+          />
+          <button id="btn-add-member" type="submit" class="btn btn-primary">Tambah</button>
+        </form>
+
+        <div class="field">
+          <label>Daftar Email Terdaftar</label>
+          <div id="team-member-list" class="team-member-list"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" data-close-modal="team-modal">Tutup</button>
       </div>
     </div>
   </div>
