@@ -1,5 +1,9 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js";
 import {
+  initializeAppCheck,
+  ReCaptchaV3Provider
+} from "https://www.gstatic.com/firebasejs/11.4.0/firebase-app-check.js";
+import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -25,7 +29,11 @@ import {
   where
 } from "https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js";
 
-import { FIREBASE_CONFIG, FIRESTORE_DATABASE_ID } from "./firebase-config.js";
+import {
+  FIREBASE_CONFIG,
+  APP_CHECK_RECAPTCHA_SITE_KEY,
+  FIRESTORE_DATABASE_ID
+} from "./firebase-config.js";
 import {
   RETURN_TYPE_LABELS,
   STATUS_LABELS,
@@ -49,6 +57,16 @@ import {
 
 // Inisialisasi Firebase menggunakan named database yang sama persis dengan Android
 const app = initializeApp(FIREBASE_CONFIG);
+if (typeof APP_CHECK_RECAPTCHA_SITE_KEY === "string" && APP_CHECK_RECAPTCHA_SITE_KEY.trim().length > 0) {
+  try {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(APP_CHECK_RECAPTCHA_SITE_KEY.trim()),
+      isTokenAutoRefreshEnabled: true
+    });
+  } catch (err) {
+    console.warn("App Check initialization warning:", err);
+  }
+}
 const auth = getAuth(app);
 const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 const googleProvider = new GoogleAuthProvider();
@@ -609,8 +627,10 @@ function buildMigratedHistoryPayload(uid, oldData, ownerEmail, allowedEmails) {
 async function ensureMainStoreAndMigrateIfNeeded(user) {
   const uid = user.uid;
   const emailLower = String(user.email || "").trim().toLowerCase();
-  if (!emailLower) {
-    return { status: "denied", userEmail: "", adminEmail: ADMIN_EMAIL };
+  const hasGoogleProvider = Array.isArray(user.providerData)
+    && user.providerData.some((p) => p?.providerId === "google.com");
+  if (!emailLower || user.emailVerified === false || !hasGoogleProvider) {
+    return { status: "denied", userEmail: emailLower, adminEmail: ADMIN_EMAIL };
   }
 
   const isBootstrappedAdmin = emailLower === ADMIN_EMAIL;

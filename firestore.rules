@@ -16,7 +16,10 @@ service cloud.firestore {
     function isVerifiedEmail() {
       return isSignedIn() &&
              request.auth.token.email is string &&
-             request.auth.token.email_verified == true;
+             request.auth.token.email_verified == true &&
+             'firebase' in request.auth.token &&
+             request.auth.token.firebase is map &&
+             request.auth.token.firebase.get('sign_in_provider', '') == 'google.com';
     }
 
     function currentEmailLower() {

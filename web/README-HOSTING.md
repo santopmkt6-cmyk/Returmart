@@ -36,3 +36,24 @@ Domain luar seperti `returmart.vercel.app` wajib ditambahkan satu kali ke Fireba
 2. Jika membuka dari **HP**, ubah browser ke **Mode Desktop / Situs Desktop** (ikon titik tiga Chrome → *Situs desktop*) agar tab **Authorized domains** terlihat jelas di sebelah tab *User actions / Templates*.
 3. Masuk ke **Authorized domains** → klik **Add domain** → ketik `returmart.vercel.app` → klik **Add**.
 4. Buka ulang `https://returmart.vercel.app` dan tekan **Masuk dengan Google**.
+
+---
+
+## Cara Pengamanan Lanjutan (App Check & Pembatasan Domain API Key)
+
+Meskipun `apiKey` pada `web/firebase-config.js` hanya berfungsi sebagai pengenal proyek publik dan seluruh data sudah dikunci oleh **Firestore Security Rules** (wajib login Google terverifikasi & terdaftar di Toko Utama), Anda dapat menambahkan dua lapisan pengamanan berikut:
+
+### 1. Batasi Domain & API Key di Google Cloud Console
+1. Buka **[Google Cloud Credentials](https://console.cloud.google.com/apis/credentials?project=gen-lang-client-0581673854)** dan klik **Browser key** (`AIzaSy...`).
+2. Pada bagian **Application restrictions**, pilih **Websites** lalu tambahkan:
+   - `https://returmart.vercel.app/*`
+   - `https://gen-lang-client-0581673854.web.app/*`
+   - `https://gen-lang-client-0581673854.firebaseapp.com/*`
+3. Pada bagian **API restrictions**, pilih **Restrict key** dan centang hanya API yang dibutuhkan (`Cloud Firestore API`, `Identity Toolkit API`, `Token Service API`, `Firebase App Check API`), lalu klik **Save**.
+
+### 2. Aktifkan Firebase App Check (Web & Android)
+1. Buka **Firebase Console → Build → App Check**.
+2. Daftarkan aplikasi **Web** dengan provider **reCAPTCHA v3**, lalu salin *Site Key*-nya ke konstanta `APP_CHECK_RECAPTCHA_SITE_KEY` di `web/firebase-config.js` dan deploy ulang folder `web/`.
+3. Untuk **Android** rilis produksi, daftarkan *Play Integrity* / *reCAPTCHA Enterprise* dan tambahkan `<string name="recaptcha_site_key">...</string>` di `app/src/main/res/values/strings.xml`.
+4. Setelah kedua klien aktif mengirim token, tekan **Enforce** pada layanan **Cloud Firestore** di menu App Check.
+

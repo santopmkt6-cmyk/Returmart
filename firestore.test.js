@@ -99,24 +99,27 @@ function validSharedHistoryPayload(uid, returnId, allowedEmails = [ADMIN_EMAIL],
   });
 }
 
-function adminContext(email = ADMIN_EMAIL, emailVerified = true) {
+function adminContext(email = ADMIN_EMAIL, emailVerified = true, provider = "google.com") {
   return testEnv.authenticatedContext(ADMIN_UID, {
     email,
     email_verified: emailVerified,
+    firebase: { sign_in_provider: provider },
   });
 }
 
-function cashierContext(email = CASHIER_EMAIL, emailVerified = true) {
+function cashierContext(email = CASHIER_EMAIL, emailVerified = true, provider = "google.com") {
   return testEnv.authenticatedContext(CASHIER_UID, {
     email,
     email_verified: emailVerified,
+    firebase: { sign_in_provider: provider },
   });
 }
 
-function strangerContext(email = STRANGER_EMAIL, emailVerified = true) {
+function strangerContext(email = STRANGER_EMAIL, emailVerified = true, provider = "google.com") {
   return testEnv.authenticatedContext(STRANGER_UID, {
     email,
     email_verified: emailVerified,
+    firebase: { sign_in_provider: provider },
   });
 }
 
@@ -207,14 +210,22 @@ test("Legacy user path: verified owner can read for migration, unverified denied
 
   // Unverified email cannot read legacy path
   const unverifiedAlice = testEnv
-    .authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: false })
+    .authenticatedContext(ALICE_UID, {
+      email: "alice@gmail.com",
+      email_verified: false,
+      firebase: { sign_in_provider: "google.com" },
+    })
     .firestore();
   await assertFails(unverifiedAlice.collection("users").doc(ALICE_UID).get());
   await assertFails(unverifiedAlice.collection("users").doc(ALICE_UID).collection("returns").get());
 
   // Verified owner can read legacy records for 1-time migration
   const aliceDb = testEnv
-    .authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true })
+    .authenticatedContext(ALICE_UID, {
+      email: "alice@gmail.com",
+      email_verified: true,
+      firebase: { sign_in_provider: "google.com" },
+    })
     .firestore();
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("returns").get());
@@ -268,7 +279,11 @@ test("Cross-user isolation: Bob cannot read or list Alice's legacy returns or re
   });
 
   const bobDb = testEnv
-    .authenticatedContext(BOB_UID, { email: "bob@gmail.com", email_verified: true })
+    .authenticatedContext(BOB_UID, {
+      email: "bob@gmail.com",
+      email_verified: true,
+      firebase: { sign_in_provider: "google.com" },
+    })
     .firestore();
   const aliceReturns = bobDb
     .collection("users")
@@ -872,5 +887,102 @@ test("Security & schema guards: reject @DocumentId field, future timestamp, ghos
       userId: BOB_UID,
       updatedAt: new Date(Date.now() - 500),
     })
+  );
+});
+
+test("Anti-bypass & strict auth provider: reject anonymous, non-Google provider tokens, and DevTools/Inspect Element privilege escalation", async () => {
+  const adminDb = adminContext().firestore();
+  const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
+  const whitelist = [ADMIN_EMAIL, CASHIER_EMAIL];
+
+  await assertSucceeds(
+    storeRef.set(
+      validStoreWorkspacePayload(ADMIN_UID, whitelist, {
+        migratedLegacyReturns: true,
+        memberPermissions: {
+          [CASHIER_EMAIL]: {
+            create: true,
+            edit: false,
+            updateStatus: false,
+            export: false,
+          },
+        },
+      })
+    )
+  );
+  await assertSucceeds(
+    storeRef.collection("returns").doc("ret_locked_1").set(validSharedReturnPayload(ADMIN_UID, whitelist))
+  );
+  await assertSucceeds(
+    storeRef
+      .collection("return_history")
+      .doc("hist_locked_1")
+      .set(validSharedHistoryPayload(ADMIN_UID, "ret_locked_1", whitelist))
+  );
+
+  // 1. Anonymous & non-Google providers (even claiming admin email) must be rejected
+  const anonDb = testEnv
+    .authenticatedContext("anon_attacker", { firebase: { sign_in_provider: "anonymous" } })
+    .firestore();
+  await assertFails(anonDb.collection("stores").doc(MAIN_STORE_ID).get());
+  await assertFails(anonDb.collection("public_returns").doc("probe").get());
+  await assertFails(anonDb.collection("public_returns").doc("probe").set({ test: 1 }));
+
+  const passwordSpoofDb = adminContext(ADMIN_EMAIL, true, "password").firestore();
+  await assertFails(passwordSpoofDb.collection("stores").doc(MAIN_STORE_ID).get());
+  await assertFails(
+    passwordSpoofDb.collection("stores").doc(MAIN_STORE_ID).update({
+      storeName: "Spoofed Via Password Provider",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 2. Simulating UI bypass via browser DevTools / Inspect Element by restricted cashier
+  const cashierDb = cashierContext().firestore();
+  const cashierStoreRef = cashierDb.collection("stores").doc(MAIN_STORE_ID);
+  const cashierRetRef = cashierStoreRef.collection("returns").doc("ret_locked_1");
+  const cashierHistRef = cashierStoreRef.collection("return_history").doc("hist_locked_1");
+
+  // Cannot unlock Kelola Toko / edit storeName / alter whitelist / self-grant permissions / transfer ownership
+  await assertFails(
+    cashierStoreRef.update({ storeName: "Bypass UI Store", updatedAt: new Date(Date.now() - 350) })
+  );
+  await assertFails(
+    cashierStoreRef.update({
+      allowedEmails: [ADMIN_EMAIL, CASHIER_EMAIL, STRANGER_EMAIL],
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  await assertFails(
+    cashierStoreRef.update({
+      memberPermissions: {
+        [CASHIER_EMAIL]: { create: true, edit: true, updateStatus: true, export: true },
+      },
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  await assertFails(
+    cashierStoreRef.update({ ownerEmail: CASHIER_EMAIL, updatedAt: new Date(Date.now() - 350) })
+  );
+
+  // Cannot unlock hidden Delete, Edit, or Status buttons in DOM and call Firestore directly
+  await assertFails(cashierRetRef.delete());
+  await assertFails(cashierHistRef.delete());
+  await assertFails(
+    cashierRetRef.update({ itemName: "Bypass Edit", updatedAt: new Date(Date.now() - 300) })
+  );
+  await assertFails(
+    cashierRetRef.update({ status: "COMPLETED", updatedAt: new Date(Date.now() - 300) })
+  );
+  await assertFails(
+    cashierRetRef.update({ ownerEmail: CASHIER_EMAIL, updatedAt: new Date(Date.now() - 300) })
+  );
+
+  // Cannot forge another user's UID when creating a return
+  await assertFails(
+    cashierStoreRef
+      .collection("returns")
+      .doc("ret_forged_uid")
+      .set(validSharedReturnPayload(ADMIN_UID, whitelist))
   );
 });

@@ -17,6 +17,7 @@ import com.example.ui.ReturViewModel
 import com.example.ui.auth.AuthScreen
 import com.example.ui.screens.ReturDashboardScreen
 import com.example.ui.theme.ReturMartTheme
+import com.example.util.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.callbackFlow
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             ReturMartTheme {
