@@ -91,7 +91,12 @@ fun ReturDashboardScreen(
     var pendingSqlDialect by remember { mutableStateOf(SqlDialect.MYSQL) }
 
     val isAuthorized = uiState.storeAccessState is StoreAccessState.Authorized
-    val canDelete = uiState.isAdmin
+    val perms = uiState.currentPermissions
+    val canCreate = isAuthorized && (uiState.isAdmin || perms.create)
+    val canEdit = isAuthorized && (uiState.isAdmin || perms.edit)
+    val canUpdateStatus = isAuthorized && (uiState.isAdmin || perms.updateStatus)
+    val canExport = isAuthorized && (uiState.isAdmin || perms.export)
+    val canDelete = isAuthorized && uiState.isAdmin
 
     val saveCsvLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -137,7 +142,7 @@ fun ReturDashboardScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            if (isAuthorized) {
+            if (canCreate) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         editingItem = null
@@ -171,6 +176,7 @@ fun ReturDashboardScreen(
                 storeName = uiState.storeWorkspace?.storeName ?: StoreConstants.MAIN_STORE_NAME,
                 isAuthorized = isAuthorized,
                 isAdmin = uiState.isAdmin,
+                canExport = canExport,
                 memberCount = uiState.allowedEmails.size,
                 onTeamClick = { showTeamDialog = true },
                 onExportClick = { showExportDialog = true },
@@ -228,6 +234,9 @@ fun ReturDashboardScreen(
                                 AdaptiveReturnListSection(
                                     items = uiState.filteredItems,
                                     hasActiveFilters = uiState.filter.hasActiveFilters,
+                                    canCreate = canCreate,
+                                    canEdit = canEdit,
+                                    canUpdateStatus = canUpdateStatus,
                                     canDelete = canDelete,
                                     onAddClick = {
                                         editingItem = null
@@ -279,7 +288,7 @@ fun ReturDashboardScreen(
         }
     }
 
-    if (showFormDialog && isAuthorized) {
+    if (showFormDialog && isAuthorized && ((editingItem == null && canCreate) || (editingItem != null && canEdit))) {
         ReturnFormDialog(
             initialItem = editingItem,
             existingItems = uiState.allItems,
@@ -313,6 +322,9 @@ fun ReturDashboardScreen(
         ReturnDetailDialog(
             item = latestDetail,
             historyList = itemHistory,
+            canEdit = canEdit,
+            canUpdateStatus = canUpdateStatus,
+            canExport = canExport,
             canDelete = canDelete,
             onDismiss = { detailItem = null },
             onPrintNotaPdf = {
@@ -335,21 +347,23 @@ fun ReturDashboardScreen(
     }
 
     quickStatusItem?.let { target ->
-        QuickStatusDialog(
-            item = target,
-            isSubmitting = uiState.isSubmitting,
-            onDismiss = { quickStatusItem = null },
-            onConfirm = { newStatus, resolution, note ->
-                viewModel.updateReturnStatus(
-                    item = target,
-                    newStatus = newStatus,
-                    resolutionType = resolution,
-                    followUpNote = note
-                ) {
-                    quickStatusItem = null
+        if (canUpdateStatus) {
+            QuickStatusDialog(
+                item = target,
+                isSubmitting = uiState.isSubmitting,
+                onDismiss = { quickStatusItem = null },
+                onConfirm = { newStatus, resolution, note ->
+                    viewModel.updateReturnStatus(
+                        item = target,
+                        newStatus = newStatus,
+                        resolutionType = resolution,
+                        followUpNote = note
+                    ) {
+                        quickStatusItem = null
+                    }
                 }
-            }
-        )
+            )
+        }
     }
 
     deleteItem?.let { target ->
@@ -370,11 +384,21 @@ fun ReturDashboardScreen(
     if (showTeamDialog && uiState.isAdmin) {
         StoreTeamDialog(
             storeName = uiState.storeWorkspace?.storeName ?: StoreConstants.MAIN_STORE_NAME,
-            ownerEmail = uiState.storeWorkspace?.ownerEmail ?: StoreConstants.ADMIN_EMAIL,
+            ownerEmail = uiState.storeOwnerEmail,
             allowedEmails = uiState.allowedEmails,
+            memberPermissions = uiState.memberPermissions,
             isManagingTeam = uiState.isManagingTeam,
-            onAddMember = { email, onSuccess ->
-                viewModel.addStoreMemberEmail(email, onSuccess)
+            onUpdateStoreName = { newName ->
+                viewModel.updateStoreName(newName)
+            },
+            onAddMember = { email, initialPerms, onSuccess ->
+                viewModel.addStoreMemberEmail(email, initialPerms, onSuccess)
+            },
+            onUpdateMemberPermissions = { email, nextPerms ->
+                viewModel.updateMemberPermissions(email, nextPerms)
+            },
+            onTransferOwnership = { targetEmail, onSuccess ->
+                viewModel.transferStoreOwnership(targetEmail, onSuccess)
             },
             onRemoveMember = { email ->
                 viewModel.removeStoreMemberEmail(email)
@@ -383,7 +407,7 @@ fun ReturDashboardScreen(
         )
     }
 
-    if (showExportDialog && isAuthorized) {
+    if (showExportDialog && canExport) {
         ExportReportDialog(
             itemCount = uiState.filteredItems.size,
             onDismiss = { showExportDialog = false },

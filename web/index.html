@@ -72,6 +72,7 @@
             </div>
             <div class="brand-subtitle">
               <span id="store-name-label">Toko Utama</span>
+              <button id="btn-quick-edit-store" type="button" class="btn-inline-edit hidden" title="Ubah Nama Toko" aria-label="Ubah Nama Toko">✎</button>
               <span id="sync-pill" class="sync-pill">
                 <span class="sync-dot"></span>
                 <span id="sync-pill-text">Sinkron Real-Time</span>
@@ -86,7 +87,7 @@
             <span id="user-name">Akun Toko</span>
           </div>
           <button id="btn-open-team" type="button" class="btn btn-outline hidden">
-            Anggota (<span id="team-count-badge">1</span>)
+            Kelola Toko (<span id="team-count-badge">1</span>)
           </button>
           <button id="btn-open-export" type="button" class="btn btn-outline">
             Ekspor / Cetak
@@ -101,14 +102,14 @@
       </div>
     </header>
 
-    <!-- Layar Menunggu Izin Admin Toko Utama -->
-    <section id="no-access-view" class="no-access-wrapper hidden" aria-label="Menunggu Izin Toko Utama">
+    <!-- Layar Menunggu Izin Admin Utama -->
+    <section id="no-access-view" class="no-access-wrapper hidden" aria-label="Menunggu Izin Admin Toko">
       <div class="no-access-card">
         <div class="no-access-icon" aria-hidden="true">🔒</div>
-        <h2>Akses Toko Utama Belum Diaktifkan</h2>
+        <h2>Akses Toko Belum Diaktifkan</h2>
         <p>
-          Akun Google Anda belum terdaftar dalam daftar kasir/staf <strong>Toko Utama</strong>.
-          Minta Admin Toko Utama (<code class="mono">santopmkt6@gmail.com</code>) untuk menambahkan email berikut di menu <strong>Anggota Toko</strong>:
+          Akun Google Anda belum terdaftar dalam daftar anggota toko.
+          Minta Admin Utama (<code id="no-access-admin-email" class="mono">santopmkt6@gmail.com</code>) untuk menambahkan email berikut di menu <strong>Kelola Toko &amp; Anggota</strong>:
         </p>
         <div class="domain-copy-row" style="border-color: var(--border-hairline); background: var(--subtle-surface);">
           <span id="no-access-email" class="domain-copy-value">-</span>
@@ -512,34 +513,73 @@
     </div>
   </div>
 
-  <!-- Modal Anggota Toko Utama (Khusus Admin) -->
+  <!-- Modal Kelola Toko, Tugas Anggota & Transfer Admin (Khusus Admin Utama) -->
   <div id="team-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="team-modal-title">
-    <div class="modal-panel sm">
+    <div class="modal-panel">
       <div class="modal-header">
         <div>
-          <h2 id="team-modal-title">Anggota Toko Utama</h2>
+          <h2 id="team-modal-title">Kelola Toko &amp; Anggota</h2>
           <div id="team-member-count" class="cell-sub">1/25 akun Google terhubung</div>
         </div>
         <button type="button" class="icon-btn" data-close-modal="team-modal" aria-label="Tutup">✕</button>
       </div>
       <div class="modal-body">
+        <form id="store-name-form" class="store-name-card">
+          <div class="field">
+            <label for="store-name-input">Nama Toko</label>
+            <div class="team-add-row">
+              <input
+                id="store-name-input"
+                type="text"
+                class="input"
+                minlength="2"
+                maxlength="80"
+                placeholder="Contoh: Toko Berkah Jaya"
+                required
+              />
+              <button id="btn-save-store-name" type="submit" class="btn btn-primary">Simpan</button>
+            </div>
+          </div>
+        </form>
+
         <div class="team-info-banner">
-          Email kasir atau staf yang ditambahkan dapat langsung melihat, mencatat, dan memperbarui retur <strong>Toko Utama</strong> dari Android maupun Web. Hanya Admin yang berhak menghapus data retur.
+          Atur tugas khusus untuk setiap anggota (<strong>Catat</strong>, <strong>Edit</strong>, <strong>Ubah Status</strong>, <strong>Ekspor</strong>) atau transfer kepemilikan <strong>Admin Utama</strong>. Hak hapus data selalu khusus Admin Utama.
         </div>
 
-        <form id="team-add-form" class="team-add-row">
-          <input
-            id="team-email-input"
-            type="email"
-            class="input"
-            placeholder="Contoh: kasir1@gmail.com"
-            required
-          />
-          <button id="btn-add-member" type="submit" class="btn btn-primary">Tambah</button>
+        <form id="team-add-form" class="field">
+          <label for="team-email-input">Tambah Anggota Baru</label>
+          <div class="team-add-row">
+            <input
+              id="team-email-input"
+              type="email"
+              class="input"
+              placeholder="Contoh: kasir1@gmail.com"
+              required
+            />
+            <button id="btn-add-member" type="submit" class="btn btn-primary">Tambah</button>
+          </div>
+          <div class="team-perm-grid" aria-label="Tugas awal anggota baru">
+            <label class="perm-chip">
+              <input id="new-perm-create" type="checkbox" checked />
+              <span>Catat Retur</span>
+            </label>
+            <label class="perm-chip">
+              <input id="new-perm-edit" type="checkbox" checked />
+              <span>Edit Data</span>
+            </label>
+            <label class="perm-chip">
+              <input id="new-perm-status" type="checkbox" checked />
+              <span>Ubah Status</span>
+            </label>
+            <label class="perm-chip">
+              <input id="new-perm-export" type="checkbox" checked />
+              <span>Ekspor &amp; Cetak</span>
+            </label>
+          </div>
         </form>
 
         <div class="field">
-          <label>Daftar Email Terdaftar</label>
+          <label>Daftar Anggota &amp; Izin Tugas</label>
           <div id="team-member-list" class="team-member-list"></div>
         </div>
       </div>

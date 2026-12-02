@@ -66,8 +66,11 @@ const state = {
   user: null,
   accessStatus: "loading", // "loading" | "authorized" | "denied" | "error"
   storeWorkspace: null,
+  ownerEmail: ADMIN_EMAIL,
   isAdmin: false,
   allowedEmails: [],
+  memberPermissions: {},
+  permissions: { create: true, edit: true, updateStatus: true, export: true },
   returns: [],
   history: [],
   loading: true,
@@ -95,6 +98,7 @@ const el = {
   appView: document.getElementById("app-view"),
   noAccessView: document.getElementById("no-access-view"),
   dashboardMain: document.getElementById("dashboard-main"),
+  noAccessAdminEmail: document.getElementById("no-access-admin-email"),
   noAccessEmail: document.getElementById("no-access-email"),
   btnCopyUserEmail: document.getElementById("btn-copy-user-email"),
   btnRetryAccess: document.getElementById("btn-retry-access"),
@@ -105,6 +109,7 @@ const el = {
   authError: document.getElementById("auth-error"),
   roleBadge: document.getElementById("role-badge"),
   storeNameLabel: document.getElementById("store-name-label"),
+  btnQuickEditStore: document.getElementById("btn-quick-edit-store"),
   syncPill: document.getElementById("sync-pill"),
   syncPillText: document.getElementById("sync-pill-text"),
   userAvatar: document.getElementById("user-avatar"),
@@ -194,8 +199,15 @@ const el = {
 
   teamModal: document.getElementById("team-modal"),
   teamMemberCount: document.getElementById("team-member-count"),
+  storeNameForm: document.getElementById("store-name-form"),
+  storeNameInput: document.getElementById("store-name-input"),
+  btnSaveStoreName: document.getElementById("btn-save-store-name"),
   teamAddForm: document.getElementById("team-add-form"),
   teamEmailInput: document.getElementById("team-email-input"),
+  newPermCreate: document.getElementById("new-perm-create"),
+  newPermEdit: document.getElementById("new-perm-edit"),
+  newPermStatus: document.getElementById("new-perm-status"),
+  newPermExport: document.getElementById("new-perm-export"),
   btnAddMember: document.getElementById("btn-add-member"),
   teamMemberList: document.getElementById("team-member-list"),
 
@@ -445,7 +457,8 @@ function buildSampleHistoryEntries(userId, returnId, sample, ownerEmail, allowed
   ];
 }
 
-function normalizeAllowedEmails(rawList) {
+function normalizeAllowedEmails(rawList, ownerEmail = ADMIN_EMAIL) {
+  const cleanOwner = String(ownerEmail || ADMIN_EMAIL).trim().toLowerCase() || ADMIN_EMAIL;
   const cleaned = Array.from(
     new Set(
       (Array.isArray(rawList) ? rawList : [])
@@ -453,10 +466,61 @@ function normalizeAllowedEmails(rawList) {
         .filter((e) => e.length > 0)
     )
   );
-  if (!cleaned.includes(ADMIN_EMAIL)) {
-    cleaned.unshift(ADMIN_EMAIL);
+  if (!cleaned.includes(cleanOwner)) {
+    cleaned.unshift(cleanOwner);
   }
   return cleaned.slice(0, MAX_ALLOWED_MEMBERS);
+}
+
+function fullPermissions() {
+  return { create: true, edit: true, updateStatus: true, export: true };
+}
+
+function normalizePermissionsObj(raw) {
+  if (!raw || typeof raw !== "object") return fullPermissions();
+  return {
+    create: raw.create !== false,
+    edit: raw.edit !== false,
+    updateStatus: raw.updateStatus !== false,
+    export: raw.export !== false
+  };
+}
+
+function sanitizeMemberPermissionsMap(rawMap, allowedEmails, ownerEmail) {
+  const allowedSet = new Set((allowedEmails || []).map((e) => String(e || "").trim().toLowerCase()));
+  const cleanOwner = String(ownerEmail || ADMIN_EMAIL).trim().toLowerCase();
+  const out = {};
+  if (rawMap && typeof rawMap === "object") {
+    Object.entries(rawMap).forEach(([emailKey, val]) => {
+      const k = String(emailKey || "").trim().toLowerCase();
+      if (allowedSet.has(k) && k !== cleanOwner) {
+        out[k] = normalizePermissionsObj(val);
+      }
+    });
+  }
+  return out;
+}
+
+function getEffectiveMemberPermissions(storeData, emailLower) {
+  const cleanEmail = String(emailLower || "").trim().toLowerCase();
+  const cleanOwner = String(storeData?.ownerEmail || ADMIN_EMAIL).trim().toLowerCase();
+  if (cleanEmail && cleanEmail === cleanOwner) return fullPermissions();
+  const map = storeData?.memberPermissions;
+  if (!map || typeof map !== "object" || !(cleanEmail in map)) {
+    return fullPermissions();
+  }
+  return normalizePermissionsObj(map[cleanEmail]);
+}
+
+function formatPermissionsSummary(perms) {
+  const labels = [];
+  if (perms.create) labels.push("Catat");
+  if (perms.edit) labels.push("Edit");
+  if (perms.updateStatus) labels.push("Ubah Status");
+  if (perms.export) labels.push("Ekspor");
+  if (labels.length === 4) return "Semua Tugas Staf";
+  if (labels.length === 0) return "Lihat Saja";
+  return labels.join(", ");
 }
 
 async function commitChunkedOps(ops) {
@@ -541,40 +605,28 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
   const uid = user.uid;
   const emailLower = String(user.email || "").trim().toLowerCase();
   if (!emailLower) {
-    return { status: "denied", userEmail: "" };
+    return { status: "denied", userEmail: "", adminEmail: ADMIN_EMAIL };
   }
 
-  const isAdmin = emailLower === ADMIN_EMAIL;
+  const isBootstrappedAdmin = emailLower === ADMIN_EMAIL;
   const storeRef = doc(db, "stores", MAIN_STORE_ID);
   const storeReturnsCol = collection(db, "stores", MAIN_STORE_ID, "returns");
   const storeHistoryCol = collection(db, "stores", MAIN_STORE_ID, "return_history");
 
-  if (!isAdmin) {
-    try {
-      const snap = await getDoc(storeRef);
-      if (!snap.exists()) {
-        return { status: "denied", userEmail: emailLower };
-      }
-      const data = snap.data() || {};
-      const allowed = normalizeAllowedEmails(data.allowedEmails);
-      if (!allowed.includes(emailLower)) {
-        return { status: "denied", userEmail: emailLower };
-      }
-      return { status: "authorized", isAdmin: false, store: data, allowedEmails: allowed };
-    } catch (err) {
-      if (err?.code === "permission-denied") {
-        return { status: "denied", userEmail: emailLower };
-      }
-      throw err;
+  let snap;
+  try {
+    snap = await getDoc(storeRef);
+  } catch (err) {
+    if (err?.code === "permission-denied") {
+      return { status: "denied", userEmail: emailLower, adminEmail: ADMIN_EMAIL };
     }
+    throw err;
   }
 
-  // Admin Toko Utama bootstrap & legacy migration
-  const safeDisplayName = (user.displayName || "").trim().slice(0, 100);
-  let snap = await getDoc(storeRef);
-  let workspace;
-
   if (!snap.exists()) {
+    if (!isBootstrappedAdmin) {
+      return { status: "denied", userEmail: emailLower, adminEmail: ADMIN_EMAIL };
+    }
     const initialMembers = [ADMIN_EMAIL];
     await setDoc(storeRef, {
       storeId: MAIN_STORE_ID,
@@ -582,6 +634,7 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
       ownerUid: uid,
       ownerEmail: ADMIN_EMAIL,
       allowedEmails: initialMembers,
+      memberPermissions: {},
       migratedLegacyReturns: false,
       seededSampleData: false,
       createdAt: serverTimestamp(),
@@ -590,21 +643,60 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
     snap = await getDoc(storeRef);
   }
 
-  workspace = snap.data() || {
+  let workspace = snap.data() || {
     storeId: MAIN_STORE_ID,
     storeName: MAIN_STORE_NAME,
     ownerUid: uid,
     ownerEmail: ADMIN_EMAIL,
     allowedEmails: [ADMIN_EMAIL],
+    memberPermissions: {},
     migratedLegacyReturns: false,
     seededSampleData: false
   };
 
-  const normalizedAllowed = normalizeAllowedEmails(workspace.allowedEmails);
+  const activeOwnerEmail = String(workspace.ownerEmail || ADMIN_EMAIL).trim().toLowerCase() || ADMIN_EMAIL;
+  const normalizedAllowed = normalizeAllowedEmails(workspace.allowedEmails, activeOwnerEmail);
+  const sanitizedPerms = sanitizeMemberPermissionsMap(
+    workspace.memberPermissions,
+    normalizedAllowed,
+    activeOwnerEmail
+  );
+  const isAdmin = emailLower === activeOwnerEmail;
 
+  if (!isAdmin && !normalizedAllowed.includes(emailLower)) {
+    return { status: "denied", userEmail: emailLower, adminEmail: activeOwnerEmail };
+  }
+
+  if (!isAdmin) {
+    return {
+      status: "authorized",
+      isAdmin: false,
+      ownerEmail: activeOwnerEmail,
+      store: {
+        ...workspace,
+        ownerEmail: activeOwnerEmail,
+        allowedEmails: normalizedAllowed,
+        memberPermissions: sanitizedPerms
+      },
+      allowedEmails: normalizedAllowed,
+      memberPermissions: sanitizedPerms,
+      permissions: getEffectiveMemberPermissions(workspace, emailLower)
+    };
+  }
+
+  // Active Admin: claim ownerUid if ownership was transferred to this account
+  if (workspace.ownerUid !== uid) {
+    await updateDoc(storeRef, {
+      ownerUid: uid,
+      updatedAt: serverTimestamp()
+    });
+    workspace = { ...workspace, ownerUid: uid };
+  }
+
+  const safeDisplayName = (user.displayName || "").trim().slice(0, 100);
   if (workspace.migratedLegacyReturns !== true) {
     const existingStoreReturns = await getDocs(
-      query(storeReturnsCol, where("allowedEmails", "array-contains", ADMIN_EMAIL), limit(1))
+      query(storeReturnsCol, where("allowedEmails", "array-contains", activeOwnerEmail), limit(1))
     );
     const legacyReturnsSnap = await getDocs(collection(db, "users", uid, "returns"));
     const legacyHistorySnap = await getDocs(collection(db, "users", uid, "return_history"));
@@ -618,7 +710,7 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
           ops.push({
             type: "set",
             ref: doc(storeReturnsCol, oldDoc.id),
-            data: buildMigratedReturnPayload(uid, d, ADMIN_EMAIL, normalizedAllowed)
+            data: buildMigratedReturnPayload(uid, d, activeOwnerEmail, normalizedAllowed)
           });
           migratedCount++;
         }
@@ -629,7 +721,7 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
           ops.push({
             type: "set",
             ref: doc(storeHistoryCol, oldHistDoc.id),
-            data: buildMigratedHistoryPayload(uid, d, ADMIN_EMAIL, normalizedAllowed)
+            data: buildMigratedHistoryPayload(uid, d, activeOwnerEmail, normalizedAllowed)
           });
         }
       });
@@ -639,7 +731,7 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
       }
     } else if (existingStoreReturns.empty && workspace.seededSampleData !== true) {
       const ops = [];
-      const samples = createSampleReturns(uid, safeDisplayName, ADMIN_EMAIL, normalizedAllowed);
+      const samples = createSampleReturns(uid, safeDisplayName, activeOwnerEmail, normalizedAllowed);
       samples.forEach((sample) => {
         const docRef = doc(storeReturnsCol);
         ops.push({
@@ -651,7 +743,7 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
             updatedAt: serverTimestamp()
           }
         });
-        buildSampleHistoryEntries(uid, docRef.id, sample, ADMIN_EMAIL, normalizedAllowed).forEach((hist) => {
+        buildSampleHistoryEntries(uid, docRef.id, sample, activeOwnerEmail, normalizedAllowed).forEach((hist) => {
           ops.push({
             type: "set",
             ref: doc(storeHistoryCol),
@@ -674,7 +766,9 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
     });
     workspace = {
       ...workspace,
+      ownerEmail: activeOwnerEmail,
       allowedEmails: normalizedAllowed,
+      memberPermissions: sanitizedPerms,
       migratedLegacyReturns: true,
       seededSampleData: true
     };
@@ -683,8 +777,16 @@ async function ensureMainStoreAndMigrateIfNeeded(user) {
   return {
     status: "authorized",
     isAdmin: true,
-    store: workspace,
-    allowedEmails: normalizedAllowed
+    ownerEmail: activeOwnerEmail,
+    store: {
+      ...workspace,
+      ownerEmail: activeOwnerEmail,
+      allowedEmails: normalizedAllowed,
+      memberPermissions: sanitizedPerms
+    },
+    allowedEmails: normalizedAllowed,
+    memberPermissions: sanitizedPerms,
+    permissions: fullPermissions()
   };
 }
 
@@ -837,9 +939,13 @@ function stopListeners() {
 
 function updateHeaderRoleUi() {
   const authorized = state.accessStatus === "authorized";
+  const canCreate = authorized && (state.isAdmin || state.permissions.create);
+  const canExport = authorized && (state.isAdmin || state.permissions.export);
+
   el.storeNameLabel.textContent = state.storeWorkspace?.storeName || MAIN_STORE_NAME;
-  el.btnOpenExport.classList.toggle("hidden", !authorized);
-  el.btnOpenCreate.classList.toggle("hidden", !authorized);
+  el.btnQuickEditStore.classList.toggle("hidden", !(authorized && state.isAdmin));
+  el.btnOpenExport.classList.toggle("hidden", !canExport);
+  el.btnOpenCreate.classList.toggle("hidden", !canCreate);
   el.btnOpenTeam.classList.toggle("hidden", !(authorized && state.isAdmin));
   el.roleBadge.classList.toggle("hidden", !authorized);
 
@@ -849,6 +955,9 @@ function updateHeaderRoleUi() {
     el.teamCountBadge.textContent = String(state.allowedEmails.length || 1);
   }
 
+  if (el.noAccessAdminEmail) {
+    el.noAccessAdminEmail.textContent = state.ownerEmail || ADMIN_EMAIL;
+  }
   el.noAccessView.classList.toggle("hidden", state.accessStatus !== "denied");
   el.dashboardMain.classList.toggle("hidden", state.accessStatus === "denied");
 }
@@ -862,8 +971,11 @@ async function initializeSessionWorkspace(user) {
   state.returns = [];
   state.history = [];
   state.storeWorkspace = null;
-  state.isAdmin = emailLower === ADMIN_EMAIL;
+  state.ownerEmail = ADMIN_EMAIL;
+  state.isAdmin = false;
   state.allowedEmails = [];
+  state.memberPermissions = {};
+  state.permissions = fullPermissions();
   el.noAccessEmail.textContent = emailLower || "(Email tidak tersedia)";
   updateHeaderRoleUi();
   renderDashboard();
@@ -872,21 +984,25 @@ async function initializeSessionWorkspace(user) {
     const res = await ensureMainStoreAndMigrateIfNeeded(user);
     if (res.status === "denied") {
       state.accessStatus = "denied";
+      state.ownerEmail = res.adminEmail || ADMIN_EMAIL;
       state.loading = false;
       updateHeaderRoleUi();
       return;
     }
 
     state.accessStatus = "authorized";
+    state.ownerEmail = res.ownerEmail || ADMIN_EMAIL;
     state.isAdmin = res.isAdmin;
     state.storeWorkspace = res.store;
     state.allowedEmails = res.allowedEmails;
+    state.memberPermissions = res.memberPermissions || {};
+    state.permissions = res.permissions || fullPermissions();
     updateHeaderRoleUi();
     startFirestoreListeners(emailLower);
   } catch (err) {
     state.accessStatus = "error";
     state.loading = false;
-    state.loadError = err?.message || "Gagal menginisialisasi ruang kerja Toko Utama.";
+    state.loadError = err?.message || "Gagal menginisialisasi ruang kerja toko.";
     updateHeaderRoleUi();
     renderDashboard();
   }
@@ -941,17 +1057,41 @@ function startFirestoreListeners(emailLower) {
         return;
       }
       const data = snapshot.data() || {};
-      const allowed = normalizeAllowedEmails(data.allowedEmails);
+      const activeOwnerEmail = String(data.ownerEmail || ADMIN_EMAIL).trim().toLowerCase() || ADMIN_EMAIL;
+      const allowed = normalizeAllowedEmails(data.allowedEmails, activeOwnerEmail);
+      const isAdmin = emailLower === activeOwnerEmail;
       state.storeWorkspace = data;
+      state.ownerEmail = activeOwnerEmail;
+      state.isAdmin = isAdmin;
       state.allowedEmails = allowed;
-      if (!state.isAdmin && !allowed.includes(emailLower)) {
+      state.memberPermissions = sanitizeMemberPermissionsMap(
+        data.memberPermissions,
+        allowed,
+        activeOwnerEmail
+      );
+      state.permissions = isAdmin
+        ? fullPermissions()
+        : getEffectiveMemberPermissions(data, emailLower);
+
+      if (!isAdmin && !allowed.includes(emailLower)) {
         stopListeners();
         state.accessStatus = "denied";
+        closeModal("team-modal");
         updateHeaderRoleUi();
         return;
       }
+
+      if (!isAdmin && !el.teamModal.classList.contains("hidden")) {
+        closeModal("team-modal");
+      }
+
       updateHeaderRoleUi();
-      if (!el.teamModal.classList.contains("hidden")) {
+      renderDashboard();
+      if (!el.detailModal.classList.contains("hidden") && state.activeDetailId) {
+        const item = state.returns.find((r) => r.id === state.activeDetailId);
+        if (item) renderDetailModalContent(item);
+      }
+      if (!el.teamModal.classList.contains("hidden") && state.isAdmin) {
         renderTeamMembersModal();
       }
     },
@@ -959,6 +1099,7 @@ function startFirestoreListeners(emailLower) {
       if (err?.code === "permission-denied" && !state.isAdmin) {
         stopListeners();
         state.accessStatus = "denied";
+        closeModal("team-modal");
         updateHeaderRoleUi();
       }
     }
@@ -1128,9 +1269,19 @@ function renderStatusBadgeHtml(status) {
 }
 
 function renderDesktopTable(filtered) {
+  const canEdit = state.isAdmin || state.permissions.edit;
+  const canUpdateStatus = state.isAdmin || state.permissions.updateStatus;
+  const canDelete = state.isAdmin;
+
   el.returnsTableBody.innerHTML = filtered.map((item) => {
     const typeInfo = RETURN_TYPE_LABELS[item.returnType] || RETURN_TYPE_LABELS.SUPPLIER;
-    const deleteBtn = state.isAdmin
+    const statusBtn = canUpdateStatus
+      ? `<button type="button" class="icon-btn" title="Ubah Status Cepat" data-action="status" data-id="${escapeHtml(item.id)}">↻</button>`
+      : "";
+    const editBtn = canEdit
+      ? `<button type="button" class="icon-btn" title="Edit Data Retur" data-action="edit" data-id="${escapeHtml(item.id)}">✎</button>`
+      : "";
+    const deleteBtn = canDelete
       ? `<button type="button" class="icon-btn danger" title="Hapus Data" data-action="delete" data-id="${escapeHtml(item.id)}">🗑</button>`
       : "";
     return `
@@ -1158,8 +1309,8 @@ function renderDesktopTable(filtered) {
         <td>
           <div class="row-actions">
             <button type="button" class="icon-btn" title="Lihat Detail & Riwayat" data-action="detail" data-id="${escapeHtml(item.id)}">👁</button>
-            <button type="button" class="icon-btn" title="Ubah Status Cepat" data-action="status" data-id="${escapeHtml(item.id)}">↻</button>
-            <button type="button" class="icon-btn" title="Edit Data Retur" data-action="edit" data-id="${escapeHtml(item.id)}">✎</button>
+            ${statusBtn}
+            ${editBtn}
             ${deleteBtn}
           </div>
         </td>
@@ -1169,9 +1320,19 @@ function renderDesktopTable(filtered) {
 }
 
 function renderMobileCards(filtered) {
+  const canEdit = state.isAdmin || state.permissions.edit;
+  const canUpdateStatus = state.isAdmin || state.permissions.updateStatus;
+  const canDelete = state.isAdmin;
+
   el.returnsMobileList.innerHTML = filtered.map((item) => {
     const typeInfo = RETURN_TYPE_LABELS[item.returnType] || RETURN_TYPE_LABELS.SUPPLIER;
-    const deleteBtn = state.isAdmin
+    const statusBtn = canUpdateStatus
+      ? `<button type="button" class="btn btn-outline" style="min-height:36px;padding:6px 10px;" data-action="status" data-id="${escapeHtml(item.id)}">Status</button>`
+      : "";
+    const editBtn = canEdit
+      ? `<button type="button" class="icon-btn" data-action="edit" data-id="${escapeHtml(item.id)}" aria-label="Edit">✎</button>`
+      : "";
+    const deleteBtn = canDelete
       ? `<button type="button" class="icon-btn danger" data-action="delete" data-id="${escapeHtml(item.id)}" aria-label="Hapus">🗑</button>`
       : "";
     return `
@@ -1197,8 +1358,8 @@ function renderMobileCards(filtered) {
           </div>
           <div class="row-actions">
             <button type="button" class="btn btn-outline" style="min-height:36px;padding:6px 10px;" data-action="detail" data-id="${escapeHtml(item.id)}">Detail</button>
-            <button type="button" class="btn btn-outline" style="min-height:36px;padding:6px 10px;" data-action="status" data-id="${escapeHtml(item.id)}">Status</button>
-            <button type="button" class="icon-btn" data-action="edit" data-id="${escapeHtml(item.id)}" aria-label="Edit">✎</button>
+            ${statusBtn}
+            ${editBtn}
             ${deleteBtn}
           </div>
         </div>
@@ -1349,6 +1510,9 @@ el.fPhoto.addEventListener("change", async (e) => {
 el.fPhotoClear.addEventListener("click", () => setFormPhoto(""));
 
 el.btnOpenCreate.addEventListener("click", () => {
+  if (!state.isAdmin && !state.permissions.create) {
+    return showToast("Akun Anda tidak memiliki izin mencatat retur baru.", "error");
+  }
   const today = todayEpochDay();
   state.editingId = null;
   el.formModalTitle.textContent = "Catat Retur Baru";
@@ -1369,6 +1533,8 @@ el.btnOpenCreate.addEventListener("click", () => {
   el.fReasonCustom.classList.add("hidden");
   el.fReasonCustom.value = "";
   el.fReasonCustom.required = false;
+  el.fStatus.disabled = false;
+  el.fResolution.disabled = false;
   el.fStatus.value = "WAITING";
   el.fResolution.value = "NONE";
   el.fFollowUp.value = "";
@@ -1378,6 +1544,9 @@ el.btnOpenCreate.addEventListener("click", () => {
 });
 
 function openEditModal(item) {
+  if (!state.isAdmin && !state.permissions.edit) {
+    return showToast("Akun Anda tidak memiliki izin mengedit data retur.", "error");
+  }
   state.editingId = item.id;
   el.formModalTitle.textContent = `Edit Retur (${item.returnNumber})`;
   el.btnSaveReturn.textContent = "Simpan Perubahan";
@@ -1407,8 +1576,11 @@ function openEditModal(item) {
     el.fReasonCustom.required = true;
   }
 
+  const canChangeStatus = state.isAdmin || state.permissions.updateStatus;
   el.fStatus.value = item.status || "WAITING";
   el.fResolution.value = item.resolutionType || "NONE";
+  el.fStatus.disabled = !canChangeStatus;
+  el.fResolution.disabled = !canChangeStatus;
   el.fFollowUp.value = item.followUpNote || "";
   el.fNotes.value = item.notes || "";
   setFormPhoto(item.photoBase64 || "");
@@ -1418,16 +1590,17 @@ function openEditModal(item) {
 async function fetchActiveStoreMembership() {
   const storeSnap = await getDoc(doc(db, "stores", MAIN_STORE_ID));
   if (!storeSnap.exists()) {
-    throw new Error("Ruang kerja Toko Utama tidak ditemukan.");
+    throw new Error("Ruang kerja toko tidak ditemukan.");
   }
   const data = storeSnap.data() || {};
-  const ownerEmail = String(data.ownerEmail || ADMIN_EMAIL).trim().toLowerCase();
-  const allowedEmails = normalizeAllowedEmails(data.allowedEmails);
+  const ownerEmail = String(data.ownerEmail || ADMIN_EMAIL).trim().toLowerCase() || ADMIN_EMAIL;
+  const allowedEmails = normalizeAllowedEmails(data.allowedEmails, ownerEmail);
   const caller = String(state.user?.email || "").trim().toLowerCase();
   if (!allowedEmails.includes(caller)) {
-    throw new Error("Akun Anda belum terdaftar di Toko Utama.");
+    throw new Error("Akun Anda belum terdaftar di toko ini.");
   }
-  return { ownerEmail, allowedEmails };
+  const permissions = getEffectiveMemberPermissions(data, caller);
+  return { ownerEmail, allowedEmails, permissions };
 }
 
 el.returnForm.addEventListener("submit", async (e) => {
@@ -1468,12 +1641,13 @@ el.returnForm.addEventListener("submit", async (e) => {
 
   el.btnSaveReturn.disabled = true;
   try {
-    const { ownerEmail, allowedEmails } = await fetchActiveStoreMembership();
+    const { ownerEmail, allowedEmails, permissions } = await fetchActiveStoreMembership();
     const batch = writeBatch(db);
     const returnsCol = collection(db, "stores", MAIN_STORE_ID, "returns");
     const historyCol = collection(db, "stores", MAIN_STORE_ID, "return_history");
 
     if (!state.editingId) {
+      if (!permissions.create) throw new Error("Akun Anda tidak memiliki izin mencatat retur baru.");
       const docRef = doc(returnsCol);
       const histRef = doc(historyCol);
       batch.set(docRef, {
@@ -1514,9 +1688,12 @@ el.returnForm.addEventListener("submit", async (e) => {
         changedAt: serverTimestamp()
       });
       await batch.commit();
-      showToast("Data retur berhasil disimpan ke Toko Utama.", "success");
+      showToast("Data retur berhasil disimpan ke toko.", "success");
     } else {
+      if (!permissions.edit) throw new Error("Akun Anda tidak memiliki izin mengedit data retur.");
       const existing = state.returns.find((r) => r.id === state.editingId);
+      const effectiveStatus = permissions.updateStatus ? status : (existing?.status || status);
+      const effectiveResolution = permissions.updateStatus ? resolutionType : (existing?.resolutionType || resolutionType);
       const docRef = doc(returnsCol, state.editingId);
       batch.update(docRef, {
         returnNumber,
@@ -1531,14 +1708,14 @@ el.returnForm.addEventListener("submit", async (e) => {
         unitPrice,
         totalValue,
         reason,
-        status,
+        status: effectiveStatus,
         notes,
         photoBase64,
-        resolutionType,
+        resolutionType: effectiveResolution,
         followUpNote,
         updatedAt: serverTimestamp()
       });
-      if (existing && existing.status !== status) {
+      if (existing && existing.status !== effectiveStatus) {
         const histRef = doc(historyCol);
         batch.set(histRef, {
           userId: uid,
@@ -1547,8 +1724,8 @@ el.returnForm.addEventListener("submit", async (e) => {
           returnId: state.editingId,
           returnNumber,
           previousStatus: existing.status,
-          newStatus: status,
-          resolutionType,
+          newStatus: effectiveStatus,
+          resolutionType: effectiveResolution,
           followUpNote,
           changedBy: (state.user.displayName || staffName || "Kasir Toko").slice(0, 80),
           changedAt: serverTimestamp()
@@ -1580,6 +1757,9 @@ function openDetailModal(item) {
 }
 
 function renderDetailModalContent(item) {
+  el.btnDetailPrint.classList.toggle("hidden", !(state.isAdmin || state.permissions.export));
+  el.btnDetailStatus.classList.toggle("hidden", !(state.isAdmin || state.permissions.updateStatus));
+  el.btnDetailEdit.classList.toggle("hidden", !(state.isAdmin || state.permissions.edit));
   el.detailModalTitle.textContent = item.returnNumber;
   el.detailStatusWrap.innerHTML = renderStatusBadgeHtml(item.status);
   const typeLabel = (RETURN_TYPE_LABELS[item.returnType] || RETURN_TYPE_LABELS.SUPPLIER).full;
@@ -1660,6 +1840,9 @@ el.btnDetailEdit.addEventListener("click", () => {
 
 // Quick Status Modal
 function openStatusModal(item) {
+  if (!state.isAdmin && !state.permissions.updateStatus) {
+    return showToast("Akun Anda tidak memiliki izin mengubah status retur.", "error");
+  }
   state.activeStatusId = item.id;
   el.sItemSubtitle.textContent = `${item.returnNumber} — ${item.itemName}`;
   el.sStatus.value = item.status || "WAITING";
@@ -1683,7 +1866,10 @@ el.statusForm.addEventListener("submit", async (e) => {
 
   el.btnSaveStatus.disabled = true;
   try {
-    const { ownerEmail, allowedEmails } = await fetchActiveStoreMembership();
+    const { ownerEmail, allowedEmails, permissions } = await fetchActiveStoreMembership();
+    if (!permissions.updateStatus) {
+      throw new Error("Akun Anda tidak memiliki izin mengubah status retur.");
+    }
     const batch = writeBatch(db);
     const docRef = doc(db, "stores", MAIN_STORE_ID, "returns", item.id);
     const histRef = doc(collection(db, "stores", MAIN_STORE_ID, "return_history"));
@@ -1760,24 +1946,32 @@ el.btnConfirmDelete.addEventListener("click", async () => {
   }
 });
 
-// Manajemen Anggota Toko Utama (Admin Only)
-async function syncAllowedEmailsEverywhereWeb(updatedAllowed) {
-  const normalized = normalizeAllowedEmails(updatedAllowed);
+// Manajemen Toko, Hak Tugas Anggota & Transfer Admin Utama (Admin Only)
+async function syncAllowedEmailsEverywhereWeb(updatedAllowed, updatedMemberPermissions) {
+  const callerEmail = String(state.user?.email || state.ownerEmail || ADMIN_EMAIL).trim().toLowerCase();
+  const normalized = normalizeAllowedEmails(updatedAllowed, state.ownerEmail);
+  const sanitizedPerms = sanitizeMemberPermissionsMap(
+    updatedMemberPermissions !== undefined ? updatedMemberPermissions : state.memberPermissions,
+    normalized,
+    state.ownerEmail
+  );
+
   await updateDoc(doc(db, "stores", MAIN_STORE_ID), {
     allowedEmails: normalized,
+    memberPermissions: sanitizedPerms,
     updatedAt: serverTimestamp()
   });
 
   const returnsSnap = await getDocs(
     query(
       collection(db, "stores", MAIN_STORE_ID, "returns"),
-      where("allowedEmails", "array-contains", ADMIN_EMAIL)
+      where("allowedEmails", "array-contains", callerEmail)
     )
   );
   const histSnap = await getDocs(
     query(
       collection(db, "stores", MAIN_STORE_ID, "return_history"),
-      where("allowedEmails", "array-contains", ADMIN_EMAIL)
+      where("allowedEmails", "array-contains", callerEmail)
     )
   );
 
@@ -1798,40 +1992,107 @@ async function syncAllowedEmailsEverywhereWeb(updatedAllowed) {
   });
   await commitChunkedOps(ops);
   state.allowedEmails = normalized;
+  state.memberPermissions = sanitizedPerms;
   updateHeaderRoleUi();
 }
 
 function renderTeamMembersModal() {
-  const members = state.allowedEmails.length > 0 ? state.allowedEmails : [ADMIN_EMAIL];
+  const activeOwner = state.ownerEmail || ADMIN_EMAIL;
+  const members = state.allowedEmails.length > 0 ? state.allowedEmails : [activeOwner];
+  el.storeNameInput.value = state.storeWorkspace?.storeName || MAIN_STORE_NAME;
   el.teamMemberCount.textContent = `${members.length}/${MAX_ALLOWED_MEMBERS} akun Google terhubung`;
+
   el.teamMemberList.innerHTML = members
     .map((email) => {
-      const isOwner = email === ADMIN_EMAIL;
+      const isOwner = email === activeOwner;
+      const perms = isOwner
+        ? fullPermissions()
+        : normalizePermissionsObj(state.memberPermissions?.[email]);
+      const roleText = isOwner
+        ? "Admin Utama (Semua Hak + Hapus + Kelola Toko)"
+        : `Tugas aktif: ${formatPermissionsSummary(perms)}`;
+
+      const permTogglesHtml = isOwner
+        ? ""
+        : `
+          <div class="team-perm-grid">
+            <label class="perm-chip">
+              <input type="checkbox" data-perm-email="${escapeHtml(email)}" data-perm-key="create" ${perms.create ? "checked" : ""} />
+              <span>Catat Retur</span>
+            </label>
+            <label class="perm-chip">
+              <input type="checkbox" data-perm-email="${escapeHtml(email)}" data-perm-key="edit" ${perms.edit ? "checked" : ""} />
+              <span>Edit Data</span>
+            </label>
+            <label class="perm-chip">
+              <input type="checkbox" data-perm-email="${escapeHtml(email)}" data-perm-key="updateStatus" ${perms.updateStatus ? "checked" : ""} />
+              <span>Ubah Status</span>
+            </label>
+            <label class="perm-chip">
+              <input type="checkbox" data-perm-email="${escapeHtml(email)}" data-perm-key="export" ${perms.export ? "checked" : ""} />
+              <span>Ekspor &amp; Cetak</span>
+            </label>
+          </div>
+          <div class="team-member-actions">
+            <button type="button" class="btn-transfer-admin" data-transfer-owner="${escapeHtml(email)}">
+              Jadikan Admin Utama
+            </button>
+            <button type="button" class="btn btn-outline" style="min-height:34px;padding:5px 10px;color:var(--status-rejected-text);" data-remove-member="${escapeHtml(email)}">
+              Cabut
+            </button>
+          </div>
+        `;
+
       return `
         <div class="team-member-row ${isOwner ? "owner" : ""}">
-          <div>
-            <div class="team-member-email">${escapeHtml(email)}</div>
-            <div class="team-member-role">${
-              isOwner
-                ? "Admin Toko Utama (Akses Penuh)"
-                : "Kasir / Staf (Catat & Edit, Tanpa Hapus)"
-            }</div>
+          <div class="team-member-top">
+            <div>
+              <div class="team-member-email">${escapeHtml(email)}</div>
+              <div class="team-member-role">${escapeHtml(roleText)}</div>
+            </div>
           </div>
-          ${
-            isOwner
-              ? ""
-              : `<button type="button" class="btn btn-outline" style="min-height:36px;padding:6px 10px;color:var(--status-rejected-text);" data-remove-member="${escapeHtml(email)}">Cabut</button>`
-          }
+          ${permTogglesHtml}
         </div>
       `;
     })
     .join("");
 }
 
-el.btnOpenTeam.addEventListener("click", () => {
+function openTeamManagementModal() {
   if (!state.isAdmin) return;
   renderTeamMembersModal();
   openModal("team-modal");
+}
+
+el.btnOpenTeam.addEventListener("click", openTeamManagementModal);
+el.btnQuickEditStore.addEventListener("click", () => {
+  openTeamManagementModal();
+  setTimeout(() => el.storeNameInput?.focus(), 60);
+});
+
+el.storeNameForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.isAdmin) return;
+  const cleanName = el.storeNameInput.value.trim();
+  if (cleanName.length < 2 || cleanName.length > 80) {
+    return showToast("Nama toko harus 2–80 karakter.", "error");
+  }
+  el.btnSaveStoreName.disabled = true;
+  try {
+    await updateDoc(doc(db, "stores", MAIN_STORE_ID), {
+      storeName: cleanName,
+      updatedAt: serverTimestamp()
+    });
+    if (state.storeWorkspace) {
+      state.storeWorkspace = { ...state.storeWorkspace, storeName: cleanName };
+    }
+    updateHeaderRoleUi();
+    showToast(`Nama toko diperbarui menjadi ${cleanName}.`, "success");
+  } catch (err) {
+    showToast(`Gagal mengubah nama toko: ${err.message}`, "error");
+  } finally {
+    el.btnSaveStoreName.disabled = false;
+  }
 });
 
 el.teamAddForm.addEventListener("submit", async (e) => {
@@ -1848,12 +2109,27 @@ el.teamAddForm.addEventListener("submit", async (e) => {
     return showToast(`Maksimal ${MAX_ALLOWED_MEMBERS} anggota kasir/staf.`, "error");
   }
 
+  const initialPerms = {
+    create: !!el.newPermCreate.checked,
+    edit: !!el.newPermEdit.checked,
+    updateStatus: !!el.newPermStatus.checked,
+    export: !!el.newPermExport.checked
+  };
+
   el.btnAddMember.disabled = true;
   try {
-    await syncAllowedEmailsEverywhereWeb([...state.allowedEmails, email]);
+    const nextPerms = {
+      ...state.memberPermissions,
+      [email]: initialPerms
+    };
+    await syncAllowedEmailsEverywhereWeb([...state.allowedEmails, email], nextPerms);
     el.teamEmailInput.value = "";
+    el.newPermCreate.checked = true;
+    el.newPermEdit.checked = true;
+    el.newPermStatus.checked = true;
+    el.newPermExport.checked = true;
     renderTeamMembersModal();
-    showToast(`Email ${email} ditambahkan ke Toko Utama.`, "success");
+    showToast(`Email ${email} ditambahkan ke toko.`, "success");
   } catch (err) {
     showToast(`Gagal menambah anggota: ${err.message}`, "error");
   } finally {
@@ -1861,28 +2137,143 @@ el.teamAddForm.addEventListener("submit", async (e) => {
   }
 });
 
-el.teamMemberList.addEventListener("click", async (e) => {
-  const btn = e.target.closest("[data-remove-member]");
-  if (!btn || !state.isAdmin) return;
-  const emailToRemove = btn.dataset.removeMember;
-  if (!emailToRemove || emailToRemove === ADMIN_EMAIL) return;
-  if (!window.confirm(`Cabut akses kasir ${emailToRemove} dari Toko Utama?`)) return;
+el.teamMemberList.addEventListener("change", async (e) => {
+  const checkbox = e.target.closest("input[data-perm-email][data-perm-key]");
+  if (!checkbox || !state.isAdmin) return;
+  const memberEmail = checkbox.dataset.permEmail;
+  const permKey = checkbox.dataset.permKey;
+  if (!memberEmail || memberEmail === state.ownerEmail) return;
 
-  btn.disabled = true;
+  const currentPerms = normalizePermissionsObj(state.memberPermissions?.[memberEmail]);
+  const updatedMemberPerms = {
+    ...currentPerms,
+    [permKey]: !!checkbox.checked
+  };
+  const nextMap = sanitizeMemberPermissionsMap(
+    { ...state.memberPermissions, [memberEmail]: updatedMemberPerms },
+    state.allowedEmails,
+    state.ownerEmail
+  );
+
+  checkbox.disabled = true;
+  try {
+    await updateDoc(doc(db, "stores", MAIN_STORE_ID), {
+      memberPermissions: nextMap,
+      updatedAt: serverTimestamp()
+    });
+    state.memberPermissions = nextMap;
+    renderTeamMembersModal();
+    showToast(`Hak tugas ${memberEmail} diperbarui (${formatPermissionsSummary(updatedMemberPerms)}).`, "success");
+  } catch (err) {
+    checkbox.checked = !checkbox.checked;
+    showToast(`Gagal mengubah hak tugas: ${err.message}`, "error");
+  } finally {
+    checkbox.disabled = false;
+  }
+});
+
+el.teamMemberList.addEventListener("click", async (e) => {
+  if (!state.isAdmin) return;
+
+  const transferBtn = e.target.closest("[data-transfer-owner]");
+  if (transferBtn) {
+    const targetEmail = transferBtn.dataset.transferOwner;
+    if (!targetEmail || targetEmail === state.ownerEmail) return;
+    const confirmed = window.confirm(
+      `Transfer kepemilikan Admin Utama ke ${targetEmail}?\n\nAkun tersebut akan mendapat kendali penuh (ubah nama toko, atur anggota/tugas, & hapus data), sedangkan akun Anda menjadi anggota staf biasa.`
+    );
+    if (!confirmed) return;
+
+    transferBtn.disabled = true;
+    try {
+      const currentOwner = state.ownerEmail;
+      // Step 1: While caller is still ownerEmail in Firestore, update ownerEmail on returns & history
+      const returnsSnap = await getDocs(
+        query(
+          collection(db, "stores", MAIN_STORE_ID, "returns"),
+          where("allowedEmails", "array-contains", currentOwner)
+        )
+      );
+      const histSnap = await getDocs(
+        query(
+          collection(db, "stores", MAIN_STORE_ID, "return_history"),
+          where("allowedEmails", "array-contains", currentOwner)
+        )
+      );
+      const ops = [];
+      returnsSnap.forEach((d) => {
+        ops.push({
+          type: "update",
+          ref: d.ref,
+          data: { ownerEmail: targetEmail, updatedAt: serverTimestamp() }
+        });
+      });
+      histSnap.forEach((d) => {
+        ops.push({
+          type: "update",
+          ref: d.ref,
+          data: { ownerEmail: targetEmail }
+        });
+      });
+      await commitChunkedOps(ops);
+
+      // Step 2: Transfer /stores/toko_utama ownership
+      const reorderedAllowed = normalizeAllowedEmails(state.allowedEmails, targetEmail);
+      const nextPerms = sanitizeMemberPermissionsMap(
+        { ...state.memberPermissions, [currentOwner]: fullPermissions() },
+        reorderedAllowed,
+        targetEmail
+      );
+      await updateDoc(doc(db, "stores", MAIN_STORE_ID), {
+        ownerEmail: targetEmail,
+        allowedEmails: reorderedAllowed,
+        memberPermissions: nextPerms,
+        updatedAt: serverTimestamp()
+      });
+
+      state.ownerEmail = targetEmail;
+      state.isAdmin = false;
+      state.allowedEmails = reorderedAllowed;
+      state.memberPermissions = nextPerms;
+      state.permissions = fullPermissions();
+      closeModal("team-modal");
+      updateHeaderRoleUi();
+      renderDashboard();
+      showToast(`Kepemilikan Admin Utama ditransfer ke ${targetEmail}.`, "success");
+    } catch (err) {
+      showToast(`Gagal mentransfer kepemilikan: ${err.message}`, "error");
+    } finally {
+      transferBtn.disabled = false;
+    }
+    return;
+  }
+
+  const removeBtn = e.target.closest("[data-remove-member]");
+  if (!removeBtn) return;
+  const emailToRemove = removeBtn.dataset.removeMember;
+  if (!emailToRemove || emailToRemove === state.ownerEmail) return;
+  if (!window.confirm(`Cabut akses anggota ${emailToRemove} dari toko?`)) return;
+
+  removeBtn.disabled = true;
   try {
     const nextList = state.allowedEmails.filter((item) => item !== emailToRemove);
-    await syncAllowedEmailsEverywhereWeb(nextList);
+    const nextPerms = { ...state.memberPermissions };
+    delete nextPerms[emailToRemove];
+    await syncAllowedEmailsEverywhereWeb(nextList, nextPerms);
     renderTeamMembersModal();
-    showToast(`Akses ${emailToRemove} dicabut dari Toko Utama.`, "success");
+    showToast(`Akses ${emailToRemove} dicabut dari toko.`, "success");
   } catch (err) {
     showToast(`Gagal mencabut akses: ${err.message}`, "error");
   } finally {
-    btn.disabled = false;
+    removeBtn.disabled = false;
   }
 });
 
 // Export & Print Modal
 el.btnOpenExport.addEventListener("click", () => {
+  if (!state.isAdmin && !state.permissions.export) {
+    return showToast("Akun Anda tidak memiliki izin mengekspor laporan.", "error");
+  }
   const filtered = getFilteredReturns();
   el.exportCountInfo.textContent = `Menyiapkan ${filtered.length} data retur sesuai filter aktif (${getFilterSummaryText()}).`;
   openModal("export-modal");

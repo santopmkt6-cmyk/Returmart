@@ -444,18 +444,106 @@ textarea {
 .team-member-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+
+.store-name-card {
+  background: var(--subtle-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.team-perm-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.perm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--card-surface);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.perm-chip:has(input:checked) {
+  background: var(--status-completed-bg);
+  border-color: #86EFAC;
+  color: var(--status-completed-text);
+}
+
+.perm-chip input {
+  accent-color: #15803D;
+  cursor: pointer;
 }
 
 .team-member-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-hairline);
   background: var(--subtle-surface);
+}
+
+.team-member-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.team-member-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-transfer-admin {
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid #93C5FD;
+  background: #EFF6FF;
+  color: var(--retail-blue-dark);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-transfer-admin:hover {
+  background: var(--retail-blue-light);
+}
+
+.btn-inline-edit {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--retail-blue-light);
+  color: var(--retail-blue-dark);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-inline-edit:hover {
+  background: var(--retail-blue);
+  color: #FFFFFF;
 }
 
 .team-member-row.owner {

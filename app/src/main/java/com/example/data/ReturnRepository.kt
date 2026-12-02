@@ -34,6 +34,12 @@ sealed interface StoreInitResult {
     ) : StoreInitResult
 }
 
+private data class ActiveStoreMembership(
+    val ownerEmail: String,
+    val allowedEmails: List<String>,
+    val permissions: MemberPermissions
+)
+
 private sealed interface BatchWriteOp {
     data class SetOp(val ref: DocumentReference, val data: Map<String, Any>) : BatchWriteOp
     data class UpdateOp(val ref: DocumentReference, val data: Map<String, Any>) : BatchWriteOp
@@ -180,32 +186,22 @@ class ReturnRepository(
                 return Result.success(StoreInitResult.AccessDenied(""))
             }
 
-            val isAdmin = emailLower == StoreConstants.ADMIN_EMAIL
+            val isBootstrappedAdmin = emailLower == StoreConstants.ADMIN_EMAIL
             val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
 
-            if (!isAdmin) {
-                return try {
-                    val snapshot = storeRef.get().await()
-                    val workspace = snapshot.toObject(StoreWorkspace::class.java)
-                    val allowed = workspace?.allowedEmails?.map { it.trim().lowercase() }.orEmpty()
-                    if (!snapshot.exists() || workspace == null || emailLower !in allowed) {
-                        Result.success(StoreInitResult.AccessDenied(emailLower))
-                    } else {
-                        Result.success(StoreInitResult.Authorized(store = workspace, isAdmin = false))
-                    }
-                } catch (e: FirebaseFirestoreException) {
-                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                        Result.success(StoreInitResult.AccessDenied(emailLower))
-                    } else {
-                        throw e
-                    }
+            var snapshot = try {
+                storeRef.get().await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    return Result.success(StoreInitResult.AccessDenied(emailLower))
                 }
+                throw e
             }
 
-            // Admin bootstrap + legacy migration
-            val safeDisplayName = (displayName ?: "").trim().take(100)
-            var snapshot = storeRef.get().await()
-            var workspace = if (!snapshot.exists()) {
+            if (!snapshot.exists()) {
+                if (!isBootstrappedAdmin) {
+                    return Result.success(StoreInitResult.AccessDenied(emailLower))
+                }
                 val initialMembers = listOf(StoreConstants.ADMIN_EMAIL)
                 val initialPayload = mapOf(
                     "storeId" to StoreConstants.MAIN_STORE_ID,
@@ -213,6 +209,7 @@ class ReturnRepository(
                     "ownerUid" to uid,
                     "ownerEmail" to StoreConstants.ADMIN_EMAIL,
                     "allowedEmails" to initialMembers,
+                    "memberPermissions" to emptyMap<String, Any>(),
                     "migratedLegacyReturns" to false,
                     "seededSampleData" to false,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -220,32 +217,54 @@ class ReturnRepository(
                 )
                 storeRef.set(initialPayload).await()
                 snapshot = storeRef.get().await()
-                snapshot.toObject(StoreWorkspace::class.java) ?: StoreWorkspace(
-                    id = StoreConstants.MAIN_STORE_ID,
-                    storeId = StoreConstants.MAIN_STORE_ID,
-                    storeName = StoreConstants.MAIN_STORE_NAME,
-                    ownerUid = uid,
-                    ownerEmail = StoreConstants.ADMIN_EMAIL,
-                    allowedEmails = initialMembers
-                )
-            } else {
-                snapshot.toObject(StoreWorkspace::class.java) ?: StoreWorkspace(
-                    id = StoreConstants.MAIN_STORE_ID,
-                    storeId = StoreConstants.MAIN_STORE_ID,
-                    storeName = StoreConstants.MAIN_STORE_NAME,
-                    ownerUid = uid,
-                    ownerEmail = StoreConstants.ADMIN_EMAIL,
-                    allowedEmails = listOf(StoreConstants.ADMIN_EMAIL)
+            }
+
+            var workspace = snapshot.toObject(StoreWorkspace::class.java)
+                ?: return Result.success(StoreInitResult.AccessDenied(emailLower))
+
+            val activeOwnerEmail = workspace.normalizedOwnerEmail()
+            val normalizedAllowed = normalizeAllowedEmails(workspace.allowedEmails, activeOwnerEmail)
+            val isAdmin = emailLower == activeOwnerEmail
+
+            if (!isAdmin && emailLower !in normalizedAllowed) {
+                return Result.success(
+                    StoreInitResult.AccessDenied(
+                        userEmail = emailLower,
+                        adminEmail = activeOwnerEmail
+                    )
                 )
             }
 
-            val normalizedAllowed = normalizeAllowedEmails(workspace.allowedEmails)
+            if (!isAdmin) {
+                return Result.success(
+                    StoreInitResult.Authorized(
+                        store = workspace.copy(
+                            ownerEmail = activeOwnerEmail,
+                            allowedEmails = normalizedAllowed
+                        ),
+                        isAdmin = false
+                    )
+                )
+            }
+
+            // Active Admin: claim ownerUid if ownership was transferred to this account
+            if (workspace.ownerUid != uid) {
+                storeRef.update(
+                    mapOf(
+                        "ownerUid" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                workspace = workspace.copy(ownerUid = uid)
+            }
+
+            val safeDisplayName = (displayName ?: "").trim().take(100)
             var migratedCount = 0
             var seededSamples = false
 
             if (!workspace.migratedLegacyReturns) {
                 val existingStoreReturns = storeReturnsCollection()
-                    .whereArrayContains("allowedEmails", StoreConstants.ADMIN_EMAIL)
+                    .whereArrayContains("allowedEmails", activeOwnerEmail)
                     .limit(1)
                     .get()
                     .await()
@@ -262,7 +281,7 @@ class ReturnRepository(
                                 uid = uid,
                                 item = parsed,
                                 oldCreatedAt = oldDoc.getTimestamp("createdAt"),
-                                ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                ownerEmail = activeOwnerEmail,
                                 allowedEmails = normalizedAllowed
                             )
                             ops.add(
@@ -281,7 +300,7 @@ class ReturnRepository(
                                 uid = uid,
                                 history = parsedHist,
                                 oldChangedAt = oldHistDoc.getTimestamp("changedAt"),
-                                ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                ownerEmail = activeOwnerEmail,
                                 allowedEmails = normalizedAllowed
                             )
                             ops.add(
@@ -298,7 +317,7 @@ class ReturnRepository(
                     val samples = ReturnPresets.createSampleReturns(
                         userId = uid,
                         defaultStaffName = safeDisplayName,
-                        ownerEmail = StoreConstants.ADMIN_EMAIL,
+                        ownerEmail = activeOwnerEmail,
                         allowedEmails = normalizedAllowed
                     )
                     samples.forEach { sample ->
@@ -309,7 +328,7 @@ class ReturnRepository(
                                 buildCreatePayload(
                                     uid = uid,
                                     item = sample,
-                                    ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                    ownerEmail = activeOwnerEmail,
                                     allowedEmails = normalizedAllowed
                                 )
                             )
@@ -318,7 +337,7 @@ class ReturnRepository(
                             userId = uid,
                             returnId = docRef.id,
                             sample = sample,
-                            ownerEmail = StoreConstants.ADMIN_EMAIL,
+                            ownerEmail = activeOwnerEmail,
                             allowedEmails = normalizedAllowed
                         ).forEach { hist ->
                             val histRef = storeHistoryCollection().document()
@@ -328,7 +347,7 @@ class ReturnRepository(
                                     buildHistoryPayload(
                                         uid = uid,
                                         history = hist,
-                                        ownerEmail = StoreConstants.ADMIN_EMAIL,
+                                        ownerEmail = activeOwnerEmail,
                                         allowedEmails = normalizedAllowed
                                     )
                                 )
@@ -349,6 +368,7 @@ class ReturnRepository(
                 ).await()
 
                 workspace = workspace.copy(
+                    ownerEmail = activeOwnerEmail,
                     allowedEmails = normalizedAllowed,
                     migratedLegacyReturns = true,
                     seededSampleData = true
@@ -371,13 +391,46 @@ class ReturnRepository(
         }
     }
 
-    suspend fun addStoreMemberEmail(rawEmail: String): Result<List<String>> {
+    suspend fun updateStoreName(rawStoreName: String): Result<String> {
         val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
         return try {
             requireUserId()
-            check(currentEmailLower() == StoreConstants.ADMIN_EMAIL) {
-                "Hanya Admin Toko Utama yang dapat menambah anggota."
+            val cleanName = rawStoreName.trim()
+            require(cleanName.length in 2..80) {
+                "Nama toko harus 2–80 karakter."
             }
+
+            val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
+            val snapshot = storeRef.get().await()
+            val workspace = snapshot.toObject(StoreWorkspace::class.java)
+                ?: throw IllegalStateException("Ruang kerja toko belum diinisialisasi.")
+            val ownerEmail = workspace.normalizedOwnerEmail()
+            check(currentEmailLower() == ownerEmail) {
+                "Hanya Admin Utama yang dapat mengubah nama toko."
+            }
+
+            storeRef.update(
+                mapOf(
+                    "storeName" to cleanName,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(cleanName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, storePath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addStoreMemberEmail(
+        rawEmail: String,
+        initialPermissions: MemberPermissions = MemberPermissions()
+    ): Result<List<String>> {
+        val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
+        return try {
+            requireUserId()
             val normalized = rawEmail.trim().lowercase()
             require(EMAIL_REGEX.matches(normalized)) {
                 "Format email Google tidak valid."
@@ -386,16 +439,82 @@ class ReturnRepository(
             val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
             val snapshot = storeRef.get().await()
             val workspace = snapshot.toObject(StoreWorkspace::class.java)
-                ?: throw IllegalStateException("Ruang kerja Toko Utama belum diinisialisasi.")
-            val currentList = normalizeAllowedEmails(workspace.allowedEmails)
+                ?: throw IllegalStateException("Ruang kerja toko belum diinisialisasi.")
+            val ownerEmail = workspace.normalizedOwnerEmail()
+            check(currentEmailLower() == ownerEmail) {
+                "Hanya Admin Utama yang dapat menambah anggota."
+            }
+
+            val currentList = normalizeAllowedEmails(workspace.allowedEmails, ownerEmail)
             require(normalized !in currentList) { "Email $normalized sudah terdaftar." }
             require(currentList.size < StoreConstants.MAX_ALLOWED_MEMBERS) {
                 "Maksimal ${StoreConstants.MAX_ALLOWED_MEMBERS} anggota kasir/staf."
             }
 
             val updatedList = currentList + normalized
-            syncAllowedEmailsEverywhere(updatedList)
+            val updatedPerms = sanitizeMemberPermissions(
+                raw = workspace.memberPermissions,
+                allowedEmails = updatedList,
+                ownerEmail = ownerEmail
+            ).toMutableMap()
+            updatedPerms[normalized] = initialPermissions
+
+            syncAllowedEmailsEverywhere(
+                callerEmail = ownerEmail,
+                updatedAllowed = updatedList,
+                updatedPermissions = updatedPerms,
+                ownerEmail = ownerEmail
+            )
             Result.success(updatedList)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, storePath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMemberPermissions(
+        rawMemberEmail: String,
+        permissions: MemberPermissions
+    ): Result<Map<String, MemberPermissions>> {
+        val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
+        return try {
+            requireUserId()
+            val normalized = rawMemberEmail.trim().lowercase()
+            require(EMAIL_REGEX.matches(normalized)) { "Format email anggota tidak valid." }
+
+            val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
+            val snapshot = storeRef.get().await()
+            val workspace = snapshot.toObject(StoreWorkspace::class.java)
+                ?: throw IllegalStateException("Ruang kerja toko belum diinisialisasi.")
+            val ownerEmail = workspace.normalizedOwnerEmail()
+            check(currentEmailLower() == ownerEmail) {
+                "Hanya Admin Utama yang dapat mengatur hak tugas anggota."
+            }
+            require(normalized != ownerEmail) {
+                "Admin Utama selalu memiliki seluruh hak akses."
+            }
+
+            val currentList = normalizeAllowedEmails(workspace.allowedEmails, ownerEmail)
+            require(normalized in currentList) {
+                "Email $normalized belum terdaftar di toko."
+            }
+
+            val updatedPerms = sanitizeMemberPermissions(
+                raw = workspace.memberPermissions,
+                allowedEmails = currentList,
+                ownerEmail = ownerEmail
+            ).toMutableMap()
+            updatedPerms[normalized] = permissions
+
+            storeRef.update(
+                mapOf(
+                    "memberPermissions" to serializeMemberPermissions(updatedPerms),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(updatedPerms)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -408,21 +527,34 @@ class ReturnRepository(
         val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
         return try {
             requireUserId()
-            check(currentEmailLower() == StoreConstants.ADMIN_EMAIL) {
-                "Hanya Admin Toko Utama yang dapat mencabut akses anggota."
-            }
             val normalized = rawEmail.trim().lowercase()
-            require(normalized != StoreConstants.ADMIN_EMAIL) {
-                "Akun Admin Toko Utama tidak dapat dihapus."
-            }
 
             val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
             val snapshot = storeRef.get().await()
             val workspace = snapshot.toObject(StoreWorkspace::class.java)
-                ?: throw IllegalStateException("Ruang kerja Toko Utama belum diinisialisasi.")
-            val currentList = normalizeAllowedEmails(workspace.allowedEmails)
+                ?: throw IllegalStateException("Ruang kerja toko belum diinisialisasi.")
+            val ownerEmail = workspace.normalizedOwnerEmail()
+            check(currentEmailLower() == ownerEmail) {
+                "Hanya Admin Utama yang dapat mencabut akses anggota."
+            }
+            require(normalized != ownerEmail) {
+                "Akun Admin Utama tidak dapat dihapus."
+            }
+
+            val currentList = normalizeAllowedEmails(workspace.allowedEmails, ownerEmail)
             val updatedList = currentList.filterNot { it == normalized }
-            syncAllowedEmailsEverywhere(updatedList)
+            val updatedPerms = sanitizeMemberPermissions(
+                raw = workspace.memberPermissions,
+                allowedEmails = updatedList,
+                ownerEmail = ownerEmail
+            ) - normalized
+
+            syncAllowedEmailsEverywhere(
+                callerEmail = ownerEmail,
+                updatedAllowed = updatedList,
+                updatedPermissions = updatedPerms,
+                ownerEmail = ownerEmail
+            )
             Result.success(updatedList)
         } catch (e: CancellationException) {
             throw e
@@ -432,22 +564,113 @@ class ReturnRepository(
         }
     }
 
-    private suspend fun syncAllowedEmailsEverywhere(updatedAllowed: List<String>) {
-        val normalized = normalizeAllowedEmails(updatedAllowed)
+    suspend fun transferStoreOwnership(rawTargetEmail: String): Result<Unit> {
+        val storePath = "stores/${StoreConstants.MAIN_STORE_ID}"
+        return try {
+            requireUserId()
+            val callerEmail = currentEmailLower()
+            val targetEmail = rawTargetEmail.trim().lowercase()
+            require(EMAIL_REGEX.matches(targetEmail)) { "Format email tujuan tidak valid." }
+
+            val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
+            val snapshot = storeRef.get().await()
+            val workspace = snapshot.toObject(StoreWorkspace::class.java)
+                ?: throw IllegalStateException("Ruang kerja toko belum diinisialisasi.")
+            val currentOwnerEmail = workspace.normalizedOwnerEmail()
+            check(callerEmail == currentOwnerEmail) {
+                "Hanya Admin Utama saat ini yang dapat mentransfer kepemilikan."
+            }
+            require(targetEmail != currentOwnerEmail) {
+                "Pilih anggota lain untuk menerima kepemilikan Admin Utama."
+            }
+
+            val currentList = normalizeAllowedEmails(workspace.allowedEmails, currentOwnerEmail)
+            require(targetEmail in currentList) {
+                "Akun $targetEmail harus terdaftar sebagai anggota terlebih dahulu."
+            }
+
+            // Step 1: While caller is still store.ownerEmail in Firestore, update ownerEmail on returns & history
+            val returnsSnap = storeReturnsCollection()
+                .whereArrayContains("allowedEmails", callerEmail)
+                .get()
+                .await()
+            val historySnap = storeHistoryCollection()
+                .whereArrayContains("allowedEmails", callerEmail)
+                .get()
+                .await()
+
+            val ops = mutableListOf<BatchWriteOp>()
+            returnsSnap.documents.forEach { doc ->
+                ops.add(
+                    BatchWriteOp.UpdateOp(
+                        doc.reference,
+                        mapOf(
+                            "ownerEmail" to targetEmail,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                )
+            }
+            historySnap.documents.forEach { doc ->
+                ops.add(
+                    BatchWriteOp.UpdateOp(
+                        doc.reference,
+                        mapOf("ownerEmail" to targetEmail)
+                    )
+                )
+            }
+            commitChunkedOps(ops)
+
+            // Step 2: Transfer /stores/toko_utama ownership; keep former Admin as full-task staff member
+            val reorderedAllowed = normalizeAllowedEmails(currentList, targetEmail)
+            val nextPerms = sanitizeMemberPermissions(
+                raw = workspace.memberPermissions,
+                allowedEmails = reorderedAllowed,
+                ownerEmail = targetEmail
+            ).toMutableMap()
+            nextPerms.remove(targetEmail)
+            nextPerms[currentOwnerEmail] = MemberPermissions()
+
+            storeRef.update(
+                mapOf(
+                    "ownerEmail" to targetEmail,
+                    "allowedEmails" to reorderedAllowed,
+                    "memberPermissions" to serializeMemberPermissions(nextPerms),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, storePath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun syncAllowedEmailsEverywhere(
+        callerEmail: String,
+        updatedAllowed: List<String>,
+        updatedPermissions: Map<String, MemberPermissions>,
+        ownerEmail: String
+    ) {
+        val normalized = normalizeAllowedEmails(updatedAllowed, ownerEmail)
         // Update store doc FIRST so security rules' get() sees the latest list
         storeDocRef(StoreConstants.MAIN_STORE_ID).update(
             mapOf(
                 "allowedEmails" to normalized,
+                "memberPermissions" to serializeMemberPermissions(updatedPermissions),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
 
         val returnsSnap = storeReturnsCollection()
-            .whereArrayContains("allowedEmails", StoreConstants.ADMIN_EMAIL)
+            .whereArrayContains("allowedEmails", callerEmail)
             .get()
             .await()
         val historySnap = storeHistoryCollection()
-            .whereArrayContains("allowedEmails", StoreConstants.ADMIN_EMAIL)
+            .whereArrayContains("allowedEmails", callerEmail)
             .get()
             .await()
 
@@ -474,15 +697,19 @@ class ReturnRepository(
         commitChunkedOps(ops)
     }
 
-    private suspend fun fetchActiveStoreMembership(): Pair<String, List<String>> {
+    private suspend fun fetchActiveStoreMembership(): ActiveStoreMembership {
         val snapshot = storeDocRef(StoreConstants.MAIN_STORE_ID).get().await()
         val workspace = snapshot.toObject(StoreWorkspace::class.java)
-            ?: throw IllegalStateException("Ruang kerja Toko Utama tidak ditemukan.")
-        val ownerEmail = workspace.ownerEmail.trim().lowercase().ifBlank { StoreConstants.ADMIN_EMAIL }
-        val allowed = normalizeAllowedEmails(workspace.allowedEmails)
+            ?: throw IllegalStateException("Ruang kerja toko tidak ditemukan.")
+        val ownerEmail = workspace.normalizedOwnerEmail()
+        val allowed = normalizeAllowedEmails(workspace.allowedEmails, ownerEmail)
         val caller = currentEmailLower()
-        require(caller in allowed) { "Akun Anda belum terdaftar di Toko Utama." }
-        return ownerEmail to allowed
+        require(caller in allowed) { "Akun Anda belum terdaftar di toko ini." }
+        return ActiveStoreMembership(
+            ownerEmail = ownerEmail,
+            allowedEmails = allowed,
+            permissions = workspace.effectivePermissions(caller)
+        )
     }
 
     suspend fun addReturnItem(item: ReturnItem): Result<Unit> {
@@ -490,7 +717,12 @@ class ReturnRepository(
         return try {
             val uid = requireUserId()
             validateReturnItemInput(item)
-            val (ownerEmail, allowedEmails) = fetchActiveStoreMembership()
+            val membership = fetchActiveStoreMembership()
+            check(membership.permissions.create) {
+                "Akun Anda tidak memiliki izin untuk mencatat retur baru."
+            }
+            val ownerEmail = membership.ownerEmail
+            val allowedEmails = membership.allowedEmails
 
             val docRef = storeReturnsCollection().document()
             docPath = docRef.path
@@ -531,7 +763,18 @@ class ReturnRepository(
             val uid = requireUserId()
             require(item.id.isNotBlank()) { "ID dokumen retur tidak valid." }
             validateReturnItemInput(item)
-            val (ownerEmail, allowedEmails) = fetchActiveStoreMembership()
+            val membership = fetchActiveStoreMembership()
+            check(membership.permissions.edit) {
+                "Akun Anda tidak memiliki izin untuk mengedit data retur."
+            }
+            val statusChanged = previousStatus != null && previousStatus != item.safeStatus()
+            if (statusChanged) {
+                check(membership.permissions.updateStatus) {
+                    "Akun Anda tidak memiliki izin untuk mengubah status retur."
+                }
+            }
+            val ownerEmail = membership.ownerEmail
+            val allowedEmails = membership.allowedEmails
 
             val docRef = storeReturnsCollection().document(item.id)
             docPath = docRef.path
@@ -558,7 +801,7 @@ class ReturnRepository(
             )
             val batch = db.batch()
             batch.update(docRef, updatePayload)
-            if (previousStatus != null && previousStatus != item.safeStatus()) {
+            if (statusChanged && previousStatus != null) {
                 val histRef = storeHistoryCollection().document()
                 val entry = ReturnStatusHistory(
                     userId = uid,
@@ -595,7 +838,12 @@ class ReturnRepository(
         return try {
             val uid = requireUserId()
             require(item.id.isNotBlank()) { "ID dokumen retur tidak valid." }
-            val (ownerEmail, allowedEmails) = fetchActiveStoreMembership()
+            val membership = fetchActiveStoreMembership()
+            check(membership.permissions.updateStatus) {
+                "Akun Anda tidak memiliki izin untuk mengubah status retur."
+            }
+            val ownerEmail = membership.ownerEmail
+            val allowedEmails = membership.allowedEmails
 
             val docRef = storeReturnsCollection().document(item.id)
             docPath = docRef.path
@@ -641,8 +889,9 @@ class ReturnRepository(
         return try {
             requireUserId()
             val callerEmail = currentEmailLower()
-            check(callerEmail == StoreConstants.ADMIN_EMAIL) {
-                "Hanya Admin Toko Utama yang diizinkan menghapus data retur."
+            val membership = fetchActiveStoreMembership()
+            check(callerEmail == membership.ownerEmail) {
+                "Hanya Admin Utama yang diizinkan menghapus data retur."
             }
             require(returnId.isNotBlank()) { "ID dokumen retur tidak valid." }
             val docRef = storeReturnsCollection().document(returnId)
@@ -685,17 +934,45 @@ class ReturnRepository(
         }
     }
 
-    private fun normalizeAllowedEmails(rawList: List<String>): List<String> {
+    private fun normalizeAllowedEmails(
+        rawList: List<String>,
+        ownerEmail: String = StoreConstants.ADMIN_EMAIL
+    ): List<String> {
+        val cleanOwner = ownerEmail.trim().lowercase().ifBlank { StoreConstants.ADMIN_EMAIL }
         val cleaned = rawList
             .map { it.trim().lowercase() }
             .filter { it.isNotBlank() }
             .distinct()
-        return if (StoreConstants.ADMIN_EMAIL in cleaned) {
+        return if (cleanOwner in cleaned) {
             cleaned.take(StoreConstants.MAX_ALLOWED_MEMBERS)
         } else {
-            (listOf(StoreConstants.ADMIN_EMAIL) + cleaned).take(StoreConstants.MAX_ALLOWED_MEMBERS)
+            (listOf(cleanOwner) + cleaned).take(StoreConstants.MAX_ALLOWED_MEMBERS)
         }
     }
+
+    private fun sanitizeMemberPermissions(
+        raw: Map<String, MemberPermissions>,
+        allowedEmails: List<String>,
+        ownerEmail: String
+    ): Map<String, MemberPermissions> {
+        val allowedSet = allowedEmails.map { it.trim().lowercase() }.toSet()
+        val cleanOwner = ownerEmail.trim().lowercase()
+        val out = linkedMapOf<String, MemberPermissions>()
+        raw.forEach { (emailKey, perms) ->
+            val cleanKey = emailKey.trim().lowercase()
+            if (cleanKey in allowedSet && cleanKey != cleanOwner) {
+                out[cleanKey] = perms
+            }
+        }
+        return out
+    }
+
+    private fun serializeMemberPermissions(
+        perms: Map<String, MemberPermissions>
+    ): Map<String, Map<String, Boolean>> =
+        perms.entries.associate { (email, p) ->
+            email.trim().lowercase() to p.toFirestoreMap()
+        }
 
     private fun validateReturnItemInput(item: ReturnItem) {
         require(item.returnNumber.trim().length in 3..40) { "Nomor retur harus 3–40 karakter." }

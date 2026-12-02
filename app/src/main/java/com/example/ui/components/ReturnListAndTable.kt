@@ -69,6 +69,9 @@ import com.example.util.DateUtil
 fun AdaptiveReturnListSection(
     items: List<ReturnItem>,
     hasActiveFilters: Boolean,
+    canCreate: Boolean,
+    canEdit: Boolean,
+    canUpdateStatus: Boolean,
     canDelete: Boolean,
     onAddClick: () -> Unit,
     onResetFilters: () -> Unit,
@@ -81,6 +84,11 @@ fun AdaptiveReturnListSection(
 ) {
     BoxWithConstraints(modifier = modifier) {
         val isWideTable = maxWidth >= 720.dp
+        val actionCount = 1 +
+            (if (canUpdateStatus) 1 else 0) +
+            (if (canEdit) 1 else 0) +
+            (if (canDelete) 1 else 0)
+
         LazyColumn(
             contentPadding = PaddingValues(bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -93,6 +101,7 @@ fun AdaptiveReturnListSection(
                 item(key = "empty_state") {
                     EmptyReturnStateCard(
                         hasActiveFilters = hasActiveFilters,
+                        canCreate = canCreate,
                         onAddClick = onAddClick,
                         onResetFilters = onResetFilters,
                         modifier = Modifier.padding(horizontal = 16.dp)
@@ -101,7 +110,7 @@ fun AdaptiveReturnListSection(
             } else if (isWideTable) {
                 item(key = "table_header") {
                     ReturnTableHeader(
-                        canDelete = canDelete,
+                        actionCount = actionCount,
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
@@ -112,6 +121,9 @@ fun AdaptiveReturnListSection(
                     ReturnTableRow(
                         item = item,
                         striped = index % 2 == 1,
+                        actionCount = actionCount,
+                        canEdit = canEdit,
+                        canUpdateStatus = canUpdateStatus,
                         canDelete = canDelete,
                         onViewDetail = { onViewDetail(item) },
                         onQuickStatus = { onQuickStatus(item) },
@@ -127,6 +139,8 @@ fun AdaptiveReturnListSection(
                 ) { _, item ->
                     ReturnMobileCard(
                         item = item,
+                        canEdit = canEdit,
+                        canUpdateStatus = canUpdateStatus,
                         canDelete = canDelete,
                         onViewDetail = { onViewDetail(item) },
                         onQuickStatus = { onQuickStatus(item) },
@@ -143,6 +157,8 @@ fun AdaptiveReturnListSection(
 @Composable
 private fun ReturnMobileCard(
     item: ReturnItem,
+    canEdit: Boolean,
+    canUpdateStatus: Boolean,
     canDelete: Boolean,
     onViewDetail: () -> Unit,
     onQuickStatus: () -> Unit,
@@ -289,29 +305,33 @@ private fun ReturnMobileCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    onClick = onQuickStatus,
-                    shape = RoundedCornerShape(10.dp),
-                    color = RetailBlueLight,
-                    modifier = Modifier.testTag("quick_status_btn_${item.returnNumber}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (canUpdateStatus) {
+                    Surface(
+                        onClick = onQuickStatus,
+                        shape = RoundedCornerShape(10.dp),
+                        color = RetailBlueLight,
+                        modifier = Modifier.testTag("quick_status_btn_${item.returnNumber}")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.SwapHoriz,
-                            contentDescription = "Ubah status",
-                            tint = RetailBlueDark,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Ubah Status",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = RetailBlueDark
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SwapHoriz,
+                                contentDescription = "Ubah status",
+                                tint = RetailBlueDark,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Ubah Status",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = RetailBlueDark
+                            )
+                        }
                     }
+                } else {
+                    Spacer(Modifier.width(4.dp))
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -328,18 +348,20 @@ private fun ReturnMobileCard(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("edit_btn_${item.returnNumber}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Edit,
-                            contentDescription = "Edit data",
-                            tint = RetailBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (canEdit) {
+                        IconButton(
+                            onClick = onEdit,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("edit_btn_${item.returnNumber}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit data",
+                                tint = RetailBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                     if (canDelete) {
                         IconButton(
@@ -364,7 +386,7 @@ private fun ReturnMobileCard(
 
 @Composable
 private fun ReturnTableHeader(
-    canDelete: Boolean,
+    actionCount: Int,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -415,7 +437,7 @@ private fun ReturnTableHeader(
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White,
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(if (canDelete) 196.dp else 148.dp)
+                modifier = Modifier.width((actionCount.coerceAtLeast(1) * 48 + 4).dp)
             )
         }
     }
@@ -425,6 +447,9 @@ private fun ReturnTableHeader(
 private fun ReturnTableRow(
     item: ReturnItem,
     striped: Boolean,
+    actionCount: Int,
+    canEdit: Boolean,
+    canUpdateStatus: Boolean,
     canDelete: Boolean,
     onViewDetail: () -> Unit,
     onQuickStatus: () -> Unit,
@@ -528,19 +553,21 @@ private fun ReturnTableRow(
             }
 
             Row(
-                modifier = Modifier.width(if (canDelete) 196.dp else 148.dp),
+                modifier = Modifier.width((actionCount.coerceAtLeast(1) * 48 + 4).dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = onQuickStatus,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SwapHoriz,
-                        contentDescription = "Ubah status",
-                        tint = RetailBlueDark
-                    )
+                if (canUpdateStatus) {
+                    IconButton(
+                        onClick = onQuickStatus,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapHoriz,
+                            contentDescription = "Ubah status",
+                            tint = RetailBlueDark
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onViewDetail,
@@ -552,15 +579,17 @@ private fun ReturnTableRow(
                         tint = TextSecondary
                     )
                 }
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = "Edit data",
-                        tint = RetailBlue
-                    )
+                if (canEdit) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit data",
+                            tint = RetailBlue
+                        )
+                    }
                 }
                 if (canDelete) {
                     IconButton(
@@ -582,6 +611,7 @@ private fun ReturnTableRow(
 @Composable
 private fun EmptyReturnStateCard(
     hasActiveFilters: Boolean,
+    canCreate: Boolean,
     onAddClick: () -> Unit,
     onResetFilters: () -> Unit,
     modifier: Modifier = Modifier
@@ -634,7 +664,7 @@ private fun EmptyReturnStateCard(
                 OutlinedButton(onClick = onResetFilters) {
                     Text(stringResource(R.string.action_reset_filter))
                 }
-            } else {
+            } else if (canCreate) {
                 Button(
                     onClick = onAddClick,
                     colors = ButtonDefaults.buttonColors(containerColor = RetailBlue)

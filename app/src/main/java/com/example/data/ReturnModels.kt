@@ -59,6 +59,38 @@ enum class DateRangePreset(val labelId: String) {
 
 @Keep
 @IgnoreExtraProperties
+data class MemberPermissions(
+    val create: Boolean = true,
+    val edit: Boolean = true,
+    val updateStatus: Boolean = true,
+    val export: Boolean = true
+) {
+    fun activeTaskCount(): Int = listOf(create, edit, updateStatus, export).count { it }
+
+    fun summaryLabel(): String {
+        val active = buildList {
+            if (create) add("Catat")
+            if (edit) add("Edit")
+            if (updateStatus) add("Ubah Status")
+            if (export) add("Ekspor")
+        }
+        return when (active.size) {
+            4 -> "Semua Tugas Staf"
+            0 -> "Lihat Saja"
+            else -> active.joinToString(", ")
+        }
+    }
+
+    fun toFirestoreMap(): Map<String, Boolean> = mapOf(
+        "create" to create,
+        "edit" to edit,
+        "updateStatus" to updateStatus,
+        "export" to export
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
 data class StoreWorkspace(
     @DocumentId val id: String = "",
     val storeId: String = StoreConstants.MAIN_STORE_ID,
@@ -66,11 +98,28 @@ data class StoreWorkspace(
     val ownerUid: String = "",
     val ownerEmail: String = StoreConstants.ADMIN_EMAIL,
     val allowedEmails: List<String> = emptyList(),
+    val memberPermissions: Map<String, MemberPermissions> = emptyMap(),
     val migratedLegacyReturns: Boolean = false,
     val seededSampleData: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun normalizedOwnerEmail(): String =
+        ownerEmail.trim().lowercase().ifBlank { StoreConstants.ADMIN_EMAIL }
+
+    fun isOwner(email: String): Boolean {
+        val normalized = email.trim().lowercase()
+        return normalized.isNotBlank() && normalized == normalizedOwnerEmail()
+    }
+
+    fun effectivePermissions(email: String): MemberPermissions {
+        val normalized = email.trim().lowercase()
+        if (isOwner(normalized)) return MemberPermissions()
+        return memberPermissions.entries
+            .firstOrNull { it.key.trim().lowercase() == normalized }
+            ?.value ?: MemberPermissions()
+    }
+}
 
 @Keep
 @IgnoreExtraProperties

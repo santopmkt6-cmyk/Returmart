@@ -54,12 +54,16 @@
         },
         "ownerEmail": {
           "type": "string",
-          "description": "Lowercase verified Google email of the Toko Utama Admin."
+          "description": "Lowercase verified Google email of the active Store Admin (transferable to another registered member)."
         },
         "allowedEmails": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Bounded list (max 25) of lowercase verified Google emails authorized to access Toko Utama."
+          "description": "Bounded list (max 25) of lowercase verified Google emails authorized to access the store."
+        },
+        "memberPermissions": {
+          "type": "object",
+          "description": "Per-member task permission map keyed by lowercase email ({ create, edit, updateStatus, export })."
         },
         "migratedLegacyReturns": {
           "type": "boolean",

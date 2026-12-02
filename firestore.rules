@@ -43,11 +43,23 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isValidEmailList(list) {
+    function isValidEmailString(email) {
+      return email is string &&
+             email.size() >= 5 &&
+             email.size() <= 120 &&
+             email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidEmailListForOwner(list, ownerEmail) {
       return list is list &&
              list.size() >= 1 &&
              list.size() <= 25 &&
-             ('santopmkt6@gmail.com' in list);
+             isValidEmailString(ownerEmail) &&
+             (ownerEmail in list);
+    }
+
+    function isValidMemberPermissionsMap(perms) {
+      return perms is map && perms.size() <= 25;
     }
 
     function isValidStoreWorkspace(data, storeId) {
@@ -59,9 +71,8 @@ service cloud.firestore {
              data.ownerUid is string &&
              data.ownerUid.size() >= 1 &&
              data.ownerUid.size() <= 128 &&
-             data.ownerEmail is string &&
-             data.ownerEmail == 'santopmkt6@gmail.com' &&
-             isValidEmailList(data.allowedEmails) &&
+             isValidEmailListForOwner(data.allowedEmails, data.ownerEmail) &&
+             (!('memberPermissions' in data) || isValidMemberPermissionsMap(data.memberPermissions)) &&
              data.migratedLegacyReturns is bool &&
              data.seededSampleData is bool;
     }
@@ -128,9 +139,7 @@ service cloud.firestore {
 
     function isValidSharedReturnItem(data) {
       return isValidReturnFields(data) &&
-             data.ownerEmail is string &&
-             data.ownerEmail == 'santopmkt6@gmail.com' &&
-             isValidEmailList(data.allowedEmails);
+             isValidEmailListForOwner(data.allowedEmails, data.ownerEmail);
     }
 
     function isValidHistoryFields(data) {
@@ -160,19 +169,102 @@ service cloud.firestore {
 
     function isValidSharedReturnHistory(data) {
       return isValidHistoryFields(data) &&
-             data.ownerEmail is string &&
-             data.ownerEmail == 'santopmkt6@gmail.com' &&
-             isValidEmailList(data.allowedEmails);
+             isValidEmailListForOwner(data.allowedEmails, data.ownerEmail);
     }
 
     // Shared Store Workspace: /stores/toko_utama
     match /stores/{storeId} {
+      function storeData() {
+        return get(/databases/$(database)/documents/stores/$(storeId)).data;
+      }
+
+      function isActiveStoreAdmin() {
+        return isVerifiedEmail() && storeData().ownerEmail == currentEmailLower();
+      }
+
+      function hasPermFor(store, email, permKey) {
+        let hasCustom = ('memberPermissions' in store) && (email in store.memberPermissions);
+        return store.ownerEmail == email || (
+          (email in store.allowedEmails) && (
+            !hasCustom || (
+              store.memberPermissions[email] is map &&
+              store.memberPermissions[email].get(permKey, false) == true
+            )
+          )
+        );
+      }
+
+      function canCreateSharedReturn() {
+        let store = storeData();
+        let email = currentEmailLower();
+        return isVerifiedEmail() &&
+               hasPermFor(store, email, 'create') &&
+               incoming().ownerEmail == store.ownerEmail &&
+               incoming().allowedEmails == store.allowedEmails;
+      }
+
+      function canCreateReturnHistory() {
+        let store = storeData();
+        let email = currentEmailLower();
+        return isVerifiedEmail() &&
+               incoming().ownerEmail == store.ownerEmail &&
+               incoming().allowedEmails == store.allowedEmails &&
+               (
+                 hasPermFor(store, email, 'create') ||
+                 hasPermFor(store, email, 'edit') ||
+                 hasPermFor(store, email, 'updateStatus')
+               );
+      }
+
+      function canUpdateSharedReturn() {
+        let store = storeData();
+        let email = currentEmailLower();
+        let changed = incoming().diff(existing()).affectedKeys();
+        let canStatus = hasPermFor(store, email, 'updateStatus');
+        let canEdit = hasPermFor(store, email, 'edit');
+        return isVerifiedEmail() && (
+          (
+            incoming().ownerEmail == existing().ownerEmail &&
+            (email in existing().allowedEmails) &&
+            (email in store.allowedEmails) &&
+            incoming().allowedEmails == existing().allowedEmails &&
+            (
+              (
+                canStatus &&
+                changed.hasOnly(['status', 'resolutionType', 'followUpNote', 'updatedAt'])
+              ) ||
+              (
+                canEdit &&
+                (incoming().status == existing().status || canStatus) &&
+                changed.hasOnly([
+                  'returnNumber', 'requestDateEpochDay', 'staffName',
+                  'returnType', 'partnerName', 'itemName', 'sku',
+                  'quantity', 'unit', 'unitPrice', 'totalValue',
+                  'reason', 'status', 'notes', 'photoBase64',
+                  'resolutionType', 'followUpNote', 'updatedAt'
+                ])
+              )
+            )
+          ) ||
+          (
+            store.ownerEmail == email &&
+            changed.hasOnly(['allowedEmails', 'ownerEmail', 'updatedAt'])
+          )
+        );
+      }
+
       allow get: if isValidId(storeId) &&
                     storeId == 'toko_utama' &&
                     isVerifiedEmail() &&
                     (
                       isBootstrappedAdmin() ||
-                      (resource != null && (currentEmailLower() in existing().allowedEmails))
+                      (
+                        resource != null &&
+                        (
+                          existing().ownerEmail == currentEmailLower() ||
+                          (currentEmailLower() in existing().allowedEmails)
+                        )
+                      )
                     );
 
       allow list: if false;
@@ -187,29 +279,34 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'storeId', 'storeName', 'ownerUid', 'ownerEmail',
-                         'allowedEmails', 'migratedLegacyReturns', 'seededSampleData',
-                         'createdAt', 'updatedAt'
+                         'allowedEmails', 'memberPermissions', 'migratedLegacyReturns',
+                         'seededSampleData', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().ownerUid == request.auth.uid &&
+                       incoming().ownerEmail == 'santopmkt6@gmail.com' &&
                        incoming().createdAt is timestamp &&
                        incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
                        isValidStoreWorkspace(incoming(), storeId);
 
+      // Active store admin can edit storeName, manage allowedEmails/memberPermissions, or transfer ownerEmail
       allow update: if isValidId(storeId) &&
                        storeId == 'toko_utama' &&
-                       isBootstrappedAdmin() &&
+                       isVerifiedEmail() &&
                        existing().ownerEmail == currentEmailLower() &&
                        isValidStoreWorkspace(incoming(), storeId) &&
                        incoming().storeId == existing().storeId &&
-                       incoming().ownerUid == existing().ownerUid &&
-                       incoming().ownerEmail == existing().ownerEmail &&
+                       (
+                         incoming().ownerUid == existing().ownerUid ||
+                         incoming().ownerUid == request.auth.uid
+                       ) &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp &&
                        incoming().updatedAt <= request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'storeName', 'allowedEmails', 'migratedLegacyReturns',
+                         'storeName', 'ownerUid', 'ownerEmail', 'allowedEmails',
+                         'memberPermissions', 'migratedLegacyReturns',
                          'seededSampleData', 'updatedAt'
                        ]);
 
@@ -231,8 +328,7 @@ service cloud.firestore {
         allow create: if isValidId(storeId) &&
                          storeId == 'toko_utama' &&
                          isValidId(returnId) &&
-                         isVerifiedEmail() &&
-                         (currentEmailLower() in get(/databases/$(database)/documents/stores/$(storeId)).data.allowedEmails) &&
+                         canCreateSharedReturn() &&
                          incoming().keys().hasAll([
                            'userId', 'ownerEmail', 'allowedEmails',
                            'returnNumber', 'requestDateEpochDay', 'staffName',
@@ -249,8 +345,6 @@ service cloud.firestore {
                            'resolutionType', 'followUpNote', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().userId == request.auth.uid &&
-                         incoming().ownerEmail == get(/databases/$(database)/documents/stores/$(storeId)).data.ownerEmail &&
-                         incoming().allowedEmails == get(/databases/$(database)/documents/stores/$(storeId)).data.allowedEmails &&
                          incoming().createdAt is timestamp &&
                          incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp &&
@@ -260,48 +354,18 @@ service cloud.firestore {
         allow update: if isValidId(storeId) &&
                          storeId == 'toko_utama' &&
                          isValidId(returnId) &&
-                         isVerifiedEmail() &&
                          isValidSharedReturnItem(incoming()) &&
                          incoming().userId == existing().userId &&
-                         incoming().ownerEmail == existing().ownerEmail &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp &&
                          incoming().updatedAt <= request.time &&
-                         (
-                           (
-                             // Active store member: quick status OR full edit (cannot alter ownerEmail/allowedEmails)
-                             (currentEmailLower() in existing().allowedEmails) &&
-                             (currentEmailLower() in get(/databases/$(database)/documents/stores/$(storeId)).data.allowedEmails) &&
-                             incoming().allowedEmails == existing().allowedEmails &&
-                             (
-                               incoming().diff(existing()).affectedKeys().hasOnly([
-                                 'status', 'resolutionType', 'followUpNote', 'updatedAt'
-                               ]) ||
-                               incoming().diff(existing()).affectedKeys().hasOnly([
-                                 'returnNumber', 'requestDateEpochDay', 'staffName',
-                                 'returnType', 'partnerName', 'itemName', 'sku',
-                                 'quantity', 'unit', 'unitPrice', 'totalValue',
-                                 'reason', 'status', 'notes', 'photoBase64',
-                                 'resolutionType', 'followUpNote', 'updatedAt'
-                               ])
-                             )
-                           ) ||
-                           (
-                             // Toko Utama Admin ONLY: sync allowedEmails across existing return records
-                             isBootstrappedAdmin() &&
-                             existing().ownerEmail == currentEmailLower() &&
-                             incoming().diff(existing()).affectedKeys().hasOnly([
-                               'allowedEmails', 'updatedAt'
-                             ])
-                           )
-                         );
+                         canUpdateSharedReturn();
 
-        // STRICT RBAC: Only Toko Utama Admin can delete return records
+        // STRICT RBAC: Only active Store Admin can delete return records
         allow delete: if isValidId(storeId) &&
                          storeId == 'toko_utama' &&
                          isValidId(returnId) &&
-                         isBootstrappedAdmin() &&
-                         existing().ownerEmail == currentEmailLower();
+                         isActiveStoreAdmin();
       }
 
       match /return_history/{historyId} {
@@ -320,8 +384,7 @@ service cloud.firestore {
         allow create: if isValidId(storeId) &&
                          storeId == 'toko_utama' &&
                          isValidId(historyId) &&
-                         isVerifiedEmail() &&
-                         (currentEmailLower() in get(/databases/$(database)/documents/stores/$(storeId)).data.allowedEmails) &&
+                         canCreateReturnHistory() &&
                          incoming().keys().hasAll([
                            'userId', 'ownerEmail', 'allowedEmails',
                            'returnId', 'returnNumber', 'previousStatus',
@@ -335,27 +398,23 @@ service cloud.firestore {
                            'changedBy', 'changedAt'
                          ]) &&
                          incoming().userId == request.auth.uid &&
-                         incoming().ownerEmail == get(/databases/$(database)/documents/stores/$(storeId)).data.ownerEmail &&
-                         incoming().allowedEmails == get(/databases/$(database)/documents/stores/$(storeId)).data.allowedEmails &&
                          incoming().changedAt is timestamp &&
                          incoming().changedAt <= request.time &&
                          isValidSharedReturnHistory(incoming());
 
-        // Audit trail content is immutable; ONLY Admin may sync allowedEmails list
+        // Audit trail content is immutable; ONLY active Store Admin may sync allowedEmails/ownerEmail
         allow update: if isValidId(storeId) &&
                          storeId == 'toko_utama' &&
                          isValidId(historyId) &&
-                         isBootstrappedAdmin() &&
-                         existing().ownerEmail == currentEmailLower() &&
-                         isValidEmailList(incoming().allowedEmails) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails']);
+                         isActiveStoreAdmin() &&
+                         isValidEmailListForOwner(incoming().allowedEmails, incoming().ownerEmail) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'ownerEmail']);
 
-        // STRICT RBAC: Only Toko Utama Admin can delete audit trail records
+        // STRICT RBAC: Only active Store Admin can delete audit trail records
         allow delete: if isValidId(storeId) &&
                          storeId == 'toko_utama' &&
                          isValidId(historyId) &&
-                         isBootstrappedAdmin() &&
-                         existing().ownerEmail == currentEmailLower();
+                         isActiveStoreAdmin();
       }
     }
 

@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.DateRangePreset
+import com.example.data.MemberPermissions
 import com.example.data.ResolutionType
 import com.example.data.ReturnItem
 import com.example.data.ReturnRepository
@@ -78,8 +79,11 @@ data class ReturnSummaryMetrics(
 data class ReturDashboardUiState(
     val storeAccessState: StoreAccessState = StoreAccessState.Loading,
     val storeWorkspace: StoreWorkspace? = null,
+    val storeOwnerEmail: String = StoreConstants.ADMIN_EMAIL,
     val isAdmin: Boolean = false,
     val allowedEmails: List<String> = emptyList(),
+    val memberPermissions: Map<String, MemberPermissions> = emptyMap(),
+    val currentPermissions: MemberPermissions = MemberPermissions(),
     val returnsUiState: UiState<List<ReturnItem>> = UiState.Loading,
     val allItems: List<ReturnItem> = emptyList(),
     val allHistory: List<ReturnStatusHistory> = emptyList(),
@@ -189,14 +193,25 @@ class ReturViewModel(
         _isManagingTeam
     ) { core, filter, submitting, managingTeam ->
         val activeStore = core.liveStore ?: (core.access as? StoreAccessState.Authorized)?.store
-        val isAdmin = (core.access as? StoreAccessState.Authorized)?.isAdmin == true
+        val activeOwnerEmail = activeStore?.normalizedOwnerEmail() ?: StoreConstants.ADMIN_EMAIL
+        val isAdmin = if (activeStore != null && currentEmailLower.isNotBlank()) {
+            activeStore.isOwner(currentEmailLower)
+        } else {
+            (core.access as? StoreAccessState.Authorized)?.isAdmin == true
+        }
+        val currentPermissions = if (isAdmin) {
+            MemberPermissions()
+        } else {
+            activeStore?.effectivePermissions(currentEmailLower) ?: MemberPermissions()
+        }
+        val normalizedAllowed = activeStore?.allowedEmails?.map { it.trim().lowercase() }.orEmpty()
         val effectiveAccess = if (
             core.access is StoreAccessState.Authorized &&
             !isAdmin &&
             core.liveStore != null &&
-            currentEmailLower !in core.liveStore.allowedEmails.map { it.trim().lowercase() }
+            currentEmailLower !in normalizedAllowed
         ) {
-            StoreAccessState.AccessDenied(currentEmailLower)
+            StoreAccessState.AccessDenied(currentEmailLower, activeOwnerEmail)
         } else {
             core.access
         }
@@ -206,8 +221,11 @@ class ReturViewModel(
         ReturDashboardUiState(
             storeAccessState = effectiveAccess,
             storeWorkspace = activeStore,
+            storeOwnerEmail = activeOwnerEmail,
             isAdmin = isAdmin,
             allowedEmails = activeStore?.allowedEmails.orEmpty(),
+            memberPermissions = activeStore?.memberPermissions.orEmpty(),
+            currentPermissions = currentPermissions,
             returnsUiState = core.returnsState,
             allItems = allItems,
             allHistory = core.historyList,
@@ -266,16 +284,47 @@ class ReturViewModel(
         }
     }
 
-    fun addStoreMemberEmail(rawEmail: String, onSuccess: () -> Unit) {
+    fun updateStoreName(newName: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             _isManagingTeam.value = true
-            val result = repository.addStoreMemberEmail(rawEmail)
+            val result = repository.updateStoreName(newName)
             _isManagingTeam.value = false
-            result.onSuccess {
-                _snackbarMessage.value = "Email ${rawEmail.trim().lowercase()} ditambahkan ke Toko Utama."
+            result.onSuccess { cleanName ->
+                _snackbarMessage.value = "Nama toko diperbarui menjadi $cleanName."
                 onSuccess()
             }.onFailure { err ->
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal menambahkan email kasir."
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal memperbarui nama toko."
+            }
+        }
+    }
+
+    fun addStoreMemberEmail(
+        rawEmail: String,
+        initialPermissions: MemberPermissions = MemberPermissions(),
+        onSuccess: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _isManagingTeam.value = true
+            val result = repository.addStoreMemberEmail(rawEmail, initialPermissions)
+            _isManagingTeam.value = false
+            result.onSuccess {
+                _snackbarMessage.value = "Email ${rawEmail.trim().lowercase()} ditambahkan ke toko."
+                onSuccess()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal menambahkan email anggota."
+            }
+        }
+    }
+
+    fun updateMemberPermissions(rawMemberEmail: String, permissions: MemberPermissions) {
+        viewModelScope.launch {
+            _isManagingTeam.value = true
+            val result = repository.updateMemberPermissions(rawMemberEmail, permissions)
+            _isManagingTeam.value = false
+            result.onSuccess {
+                _snackbarMessage.value = "Hak tugas ${rawMemberEmail.trim().lowercase()} diperbarui (${permissions.summaryLabel()})."
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal memperbarui hak tugas anggota."
             }
         }
     }
@@ -286,9 +335,23 @@ class ReturViewModel(
             val result = repository.removeStoreMemberEmail(rawEmail)
             _isManagingTeam.value = false
             result.onSuccess {
-                _snackbarMessage.value = "Akses ${rawEmail.trim().lowercase()} dicabut dari Toko Utama."
+                _snackbarMessage.value = "Akses ${rawEmail.trim().lowercase()} dicabut dari toko."
             }.onFailure { err ->
-                _snackbarMessage.value = err.localizedMessage ?: "Gagal mencabut akses kasir."
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal mencabut akses anggota."
+            }
+        }
+    }
+
+    fun transferStoreOwnership(targetEmail: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isManagingTeam.value = true
+            val result = repository.transferStoreOwnership(targetEmail)
+            _isManagingTeam.value = false
+            result.onSuccess {
+                _snackbarMessage.value = "Kepemilikan Admin Utama berhasil ditransfer ke ${targetEmail.trim().lowercase()}."
+                onSuccess()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Gagal mentransfer kepemilikan Admin Utama."
             }
         }
     }

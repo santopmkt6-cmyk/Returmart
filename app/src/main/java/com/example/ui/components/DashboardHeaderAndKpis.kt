@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.HourglassTop
@@ -98,6 +99,7 @@ fun ReturTopHeader(
     storeName: String,
     isAuthorized: Boolean,
     isAdmin: Boolean,
+    canExport: Boolean,
     memberCount: Int,
     onTeamClick: () -> Unit,
     onExportClick: () -> Unit,
@@ -163,13 +165,36 @@ fun ReturTopHeader(
                     }
                     val accountLabel = userName.ifBlank { userEmail ?: stringResource(R.string.app_subtitle) }
                     val subtitle = if (isAuthorized) "$storeName • $accountLabel" else accountLabel
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isAuthorized && isAdmin) {
+                            Surface(
+                                onClick = onTeamClick,
+                                shape = RoundedCornerShape(6.dp),
+                                color = RetailBlueLight.copy(alpha = 0.65f),
+                                modifier = Modifier.testTag("edit_store_name_badge")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Ubah nama toko & anggota",
+                                    tint = RetailBlueDark,
+                                    modifier = Modifier
+                                        .padding(4.dp)
+                                        .size(12.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -192,12 +217,12 @@ fun ReturTopHeader(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Group,
-                                contentDescription = "Anggota Toko Utama",
+                                contentDescription = "Kelola Toko & Anggota",
                                 tint = RetailBlueDark,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Anggota ($memberCount)",
+                                text = "Kelola ($memberCount)",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = RetailBlueDark
                             )
@@ -205,7 +230,7 @@ fun ReturTopHeader(
                     }
                 }
 
-                if (isAuthorized) {
+                if (isAuthorized && canExport) {
                     Surface(
                         onClick = onExportClick,
                         shape = RoundedCornerShape(10.dp),

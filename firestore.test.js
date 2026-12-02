@@ -74,6 +74,7 @@ function validStoreWorkspacePayload(ownerUid = ADMIN_UID, allowedEmails = [ADMIN
     ownerUid,
     ownerEmail: ADMIN_EMAIL,
     allowedEmails,
+    memberPermissions: {},
     migratedLegacyReturns: false,
     seededSampleData: false,
     createdAt: ts,
@@ -315,7 +316,7 @@ test("Toko Utama bootstrap: only verified Admin can create /stores/toko_utama; n
   await assertFails(adminDb.collection("stores").get());
 });
 
-test("Toko Utama RBAC: Admin invites cashier, cashier reads/creates/edits/updates status, cashier CANNOT delete or alter allowedEmails", async () => {
+test("Toko Utama RBAC: Admin invites cashier, edits storeName, cashier CANNOT delete or alter allowedEmails", async () => {
   const adminDb = adminContext().firestore();
   const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
   const adminReturnsCol = storeRef.collection("returns");
@@ -323,6 +324,14 @@ test("Toko Utama RBAC: Admin invites cashier, cashier reads/creates/edits/update
 
   await assertSucceeds(
     storeRef.set(validStoreWorkspacePayload(ADMIN_UID, [ADMIN_EMAIL], { migratedLegacyReturns: true }))
+  );
+
+  // Admin edits storeName
+  await assertSucceeds(
+    storeRef.update({
+      storeName: "Minimarket Berkah Jaya",
+      updatedAt: new Date(Date.now() - 500),
+    })
   );
 
   // Admin creates initial return & history
@@ -360,6 +369,14 @@ test("Toko Utama RBAC: Admin invites cashier, cashier reads/creates/edits/update
   await assertSucceeds(
     storeRef.update({
       allowedEmails: updatedWhitelist,
+      memberPermissions: {
+        [CASHIER_EMAIL]: {
+          create: true,
+          edit: true,
+          updateStatus: true,
+          export: true,
+        },
+      },
       updatedAt: new Date(Date.now() - 400),
     })
   );
@@ -384,6 +401,14 @@ test("Toko Utama RBAC: Admin invites cashier, cashier reads/creates/edits/update
     cashierHistoryCol.where("allowedEmails", "array-contains", CASHIER_EMAIL).get()
   );
 
+  // Cashier CANNOT edit storeName
+  await assertFails(
+    cashierStoreRef.update({
+      storeName: "Nama Bajakan",
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+
   // Cashier can create a new return & history using store's exact ownerEmail & allowedEmails
   await assertSucceeds(
     cashierReturnsCol.doc("ret_cashier_1").set(
@@ -402,7 +427,7 @@ test("Toko Utama RBAC: Admin invites cashier, cashier reads/creates/edits/update
     )
   );
 
-  // Cashier can quick-update status & perform full edit on existing Toko Utama return
+  // Cashier can quick-update status & perform full edit on existing return
   await assertSucceeds(
     cashierReturnsCol.doc("ret_toko_1").update({
       status: "PROCESSING",
@@ -476,12 +501,266 @@ test("Toko Utama RBAC: Admin invites cashier, cashier reads/creates/edits/update
   await assertSucceeds(adminReturnsCol.doc("ret_cashier_1").delete());
   await assertSucceeds(adminHistoryCol.doc("hist_cashier_1").delete());
 
-  // Admin CANNOT remove themselves from allowedEmails
+  // Admin CANNOT remove themselves from allowedEmails while still ownerEmail
   await assertFails(
     storeRef.update({
       allowedEmails: [CASHIER_EMAIL],
       updatedAt: new Date(Date.now() - 100),
     })
+  );
+});
+
+test("Granular task permissions: restricted cashier can only perform assigned tasks", async () => {
+  const adminDb = adminContext().firestore();
+  const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
+  const adminReturnsCol = storeRef.collection("returns");
+  const whitelist = [ADMIN_EMAIL, CASHIER_EMAIL];
+
+  await assertSucceeds(
+    storeRef.set(
+      validStoreWorkspacePayload(ADMIN_UID, whitelist, {
+        migratedLegacyReturns: true,
+        memberPermissions: {
+          [CASHIER_EMAIL]: {
+            create: true,
+            edit: false,
+            updateStatus: false,
+            export: false,
+          },
+        },
+      })
+    )
+  );
+  await assertSucceeds(
+    adminReturnsCol.doc("ret_base_1").set(validSharedReturnPayload(ADMIN_UID, whitelist))
+  );
+
+  const cashierDb = cashierContext().firestore();
+  const cashierReturnsCol = cashierDb.collection("stores").doc(MAIN_STORE_ID).collection("returns");
+  const cashierHistoryCol = cashierDb.collection("stores").doc(MAIN_STORE_ID).collection("return_history");
+
+  // Cashier with create=true can create a new return + initial history
+  await assertSucceeds(
+    cashierReturnsCol.doc("ret_created_by_cashier").set(
+      validSharedReturnPayload(CASHIER_UID, whitelist, {
+        returnNumber: "RTR-20261202-010",
+        staffName: "Kasir Siti",
+      })
+    )
+  );
+  await assertSucceeds(
+    cashierHistoryCol.doc("hist_created_by_cashier").set(
+      validSharedHistoryPayload(CASHIER_UID, "ret_created_by_cashier", whitelist)
+    )
+  );
+
+  // Cashier with edit=false, updateStatus=false CANNOT quick-update status or full-edit
+  await assertFails(
+    cashierReturnsCol.doc("ret_base_1").update({
+      status: "PROCESSING",
+      resolutionType: "NONE",
+      followUpNote: "Coba ubah status",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    cashierReturnsCol.doc("ret_base_1").update({
+      returnNumber: "RTR-20261201-001",
+      requestDateEpochDay: 20788,
+      staffName: "Kasir Siti",
+      returnType: "SUPPLIER",
+      partnerName: "PT Indofood Sukses Makmur",
+      itemName: "Indomie Goreng 85g",
+      sku: "8998866200011",
+      quantity: 5,
+      unit: "dus",
+      unitPrice: 112000,
+      totalValue: 560000,
+      reason: "Barang rusak/penyok",
+      status: "WAITING",
+      notes: "Coba edit qty",
+      photoBase64: "",
+      resolutionType: "NONE",
+      followUpNote: "",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Switch permissions: edit=true, create=false, updateStatus=false
+  await assertSucceeds(
+    storeRef.update({
+      memberPermissions: {
+        [CASHIER_EMAIL]: {
+          create: false,
+          edit: true,
+          updateStatus: false,
+          export: true,
+        },
+      },
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+
+  // Now create is denied
+  await assertFails(
+    cashierReturnsCol.doc("ret_denied_create").set(
+      validSharedReturnPayload(CASHIER_UID, whitelist, {
+        returnNumber: "RTR-20261202-011",
+      })
+    )
+  );
+
+  // Full edit keeping same status succeeds
+  await assertSucceeds(
+    cashierReturnsCol.doc("ret_base_1").update({
+      returnNumber: "RTR-20261201-001",
+      requestDateEpochDay: 20788,
+      staffName: "Kasir Siti",
+      returnType: "SUPPLIER",
+      partnerName: "PT Indofood Sukses Makmur",
+      itemName: "Indomie Goreng 85g",
+      sku: "8998866200011",
+      quantity: 5,
+      unit: "dus",
+      unitPrice: 112000,
+      totalValue: 560000,
+      reason: "Barang rusak/penyok",
+      status: "WAITING",
+      notes: "Edit qty diizinkan",
+      photoBase64: "",
+      resolutionType: "NONE",
+      followUpNote: "",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Full edit trying to change status while updateStatus=false FAILS
+  await assertFails(
+    cashierReturnsCol.doc("ret_base_1").update({
+      returnNumber: "RTR-20261201-001",
+      requestDateEpochDay: 20788,
+      staffName: "Kasir Siti",
+      returnType: "SUPPLIER",
+      partnerName: "PT Indofood Sukses Makmur",
+      itemName: "Indomie Goreng 85g",
+      sku: "8998866200011",
+      quantity: 5,
+      unit: "dus",
+      unitPrice: 112000,
+      totalValue: 560000,
+      reason: "Barang rusak/penyok",
+      status: "COMPLETED",
+      notes: "Coba bypass status lewat edit",
+      photoBase64: "",
+      resolutionType: "REFUND",
+      followUpNote: "",
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+});
+
+test("Ownership transfer: Admin transfers primary ownership to registered member; new Admin gains full control & former Admin loses admin privileges", async () => {
+  const adminDb = adminContext().firestore();
+  const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
+  const adminReturnsCol = storeRef.collection("returns");
+  const adminHistoryCol = storeRef.collection("return_history");
+  const whitelist = [ADMIN_EMAIL, CASHIER_EMAIL];
+
+  await assertSucceeds(
+    storeRef.set(validStoreWorkspacePayload(ADMIN_UID, whitelist, { migratedLegacyReturns: true }))
+  );
+  await assertSucceeds(
+    adminReturnsCol.doc("ret_xfer_1").set(validSharedReturnPayload(ADMIN_UID, whitelist))
+  );
+  await assertSucceeds(
+    adminHistoryCol.doc("hist_xfer_1").set(validSharedHistoryPayload(ADMIN_UID, "ret_xfer_1", whitelist))
+  );
+
+  const cashierDb = cashierContext().firestore();
+  const cashierStoreRef = cashierDb.collection("stores").doc(MAIN_STORE_ID);
+
+  // Non-admin cannot transfer ownership
+  await assertFails(
+    cashierStoreRef.update({
+      ownerEmail: CASHIER_EMAIL,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Admin cannot transfer ownership to an email not in allowedEmails
+  await assertFails(
+    storeRef.update({
+      ownerEmail: STRANGER_EMAIL,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Step 1: Current Admin updates returns & history ownerEmail to new Admin
+  await assertSucceeds(
+    adminReturnsCol.doc("ret_xfer_1").update({
+      ownerEmail: CASHIER_EMAIL,
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  await assertSucceeds(
+    adminHistoryCol.doc("hist_xfer_1").update({
+      ownerEmail: CASHIER_EMAIL,
+    })
+  );
+
+  // Step 2: Current Admin transfers /stores/toko_utama ownerEmail to CASHIER_EMAIL
+  await assertSucceeds(
+    storeRef.update({
+      ownerEmail: CASHIER_EMAIL,
+      memberPermissions: {
+        [ADMIN_EMAIL]: {
+          create: true,
+          edit: true,
+          updateStatus: false,
+          export: true,
+        },
+      },
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Former Admin can NO LONGER edit storeName, manage team, or delete returns
+  await assertFails(
+    storeRef.update({
+      storeName: "Coba Ganti Setelah Transfer",
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+  await assertFails(adminReturnsCol.doc("ret_xfer_1").delete());
+
+  // New Admin claims ownerUid, edits storeName, creates return with new ownerEmail, and deletes ret_xfer_1
+  await assertSucceeds(
+    cashierStoreRef.update({
+      ownerUid: CASHIER_UID,
+      storeName: "Toko Cabang Utama Baru",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertSucceeds(
+    cashierDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .collection("returns")
+      .doc("ret_new_admin")
+      .set(
+        validSharedReturnPayload(CASHIER_UID, whitelist, {
+          ownerEmail: CASHIER_EMAIL,
+          returnNumber: "RTR-20261202-099",
+        })
+      )
+  );
+  await assertSucceeds(
+    cashierDb
+      .collection("stores")
+      .doc(MAIN_STORE_ID)
+      .collection("returns")
+      .doc("ret_xfer_1")
+      .delete()
   );
 });
 

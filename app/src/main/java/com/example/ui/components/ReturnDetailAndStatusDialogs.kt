@@ -87,6 +87,9 @@ import com.example.util.SqlDialect
 fun ReturnDetailDialog(
     item: ReturnItem,
     historyList: List<ReturnStatusHistory>,
+    canEdit: Boolean,
+    canUpdateStatus: Boolean,
+    canExport: Boolean,
     canDelete: Boolean,
     onDismiss: () -> Unit,
     onPrintNotaPdf: () -> Unit,
@@ -331,61 +334,73 @@ fun ReturnDetailDialog(
                     }
                 }
 
-                HorizontalDivider(color = BorderHairline)
+                if (canUpdateStatus || canExport || canEdit || canDelete) {
+                    HorizontalDivider(color = BorderHairline)
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = onQuickStatus,
-                            colors = ButtonDefaults.buttonColors(containerColor = RetailBlue),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Ubah Status")
-                        }
-                        OutlinedButton(
-                            onClick = onPrintNotaPdf,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Cetak PDF")
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (canDelete) Arrangement.SpaceBetween else Arrangement.End
-                    ) {
-                        if (canDelete) {
-                            TextButton(onClick = onDelete) {
-                                Icon(
-                                    Icons.Filled.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = StatusRejectedText,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("Hapus", color = StatusRejectedText)
+                        if (canUpdateStatus || canExport) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (canUpdateStatus) {
+                                    Button(
+                                        onClick = onQuickStatus,
+                                        colors = ButtonDefaults.buttonColors(containerColor = RetailBlue),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Ubah Status")
+                                    }
+                                }
+                                if (canExport) {
+                                    OutlinedButton(
+                                        onClick = onPrintNotaPdf,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Cetak PDF")
+                                    }
+                                }
                             }
                         }
-                        TextButton(onClick = onEdit) {
-                            Icon(
-                                Icons.Filled.Edit,
-                                contentDescription = null,
-                                tint = RetailBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Edit Data", color = RetailBlue)
+                        if (canDelete || canEdit) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = if (canDelete && canEdit) Arrangement.SpaceBetween else Arrangement.End
+                            ) {
+                                if (canDelete) {
+                                    TextButton(onClick = onDelete) {
+                                        Icon(
+                                            Icons.Filled.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = StatusRejectedText,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Hapus", color = StatusRejectedText)
+                                    }
+                                }
+                                if (canEdit) {
+                                    TextButton(onClick = onEdit) {
+                                        Icon(
+                                            Icons.Filled.Edit,
+                                            contentDescription = null,
+                                            tint = RetailBlue,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Edit Data", color = RetailBlue)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

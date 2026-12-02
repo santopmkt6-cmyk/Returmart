@@ -101,14 +101,14 @@ fun NoStoreAccessScreen(
                 }
 
                 Text(
-                    text = "Akses Toko Utama Belum Diaktifkan",
+                    text = "Akses Toko Belum Diaktifkan",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
                 )
 
                 Text(
-                    text = "Akun Google Anda belum terdaftar dalam daftar kasir/staf Toko Utama. Hubungi Admin Toko Utama ($adminEmail) untuk menambahkan email berikut melalui menu Anggota Toko:",
+                    text = "Akun Google Anda belum terdaftar dalam daftar anggota toko. Hubungi Admin Utama ($adminEmail) untuk menambahkan email berikut melalui menu Kelola Toko & Anggota:",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     textAlign = TextAlign.Center
