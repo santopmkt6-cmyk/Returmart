@@ -45,9 +45,35 @@ service cloud.firestore {
 
     function isValidEmailString(email) {
       return email is string &&
-             email.size() >= 5 &&
-             email.size() <= 120 &&
-             email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+             email.matches('^[^@\\sA-Z]{1,40}@[^@\\sA-Z]{1,60}\\.[^@\\sA-Z]{2,20}$');
+    }
+
+    function isValidEmailListElements(list) {
+      return isValidEmailString(list[0]) &&
+             (list.size() < 2 || isValidEmailString(list[1])) &&
+             (list.size() < 3 || isValidEmailString(list[2])) &&
+             (list.size() < 4 || isValidEmailString(list[3])) &&
+             (list.size() < 5 || isValidEmailString(list[4])) &&
+             (list.size() < 6 || isValidEmailString(list[5])) &&
+             (list.size() < 7 || isValidEmailString(list[6])) &&
+             (list.size() < 8 || isValidEmailString(list[7])) &&
+             (list.size() < 9 || isValidEmailString(list[8])) &&
+             (list.size() < 10 || isValidEmailString(list[9])) &&
+             (list.size() < 11 || isValidEmailString(list[10])) &&
+             (list.size() < 12 || isValidEmailString(list[11])) &&
+             (list.size() < 13 || isValidEmailString(list[12])) &&
+             (list.size() < 14 || isValidEmailString(list[13])) &&
+             (list.size() < 15 || isValidEmailString(list[14])) &&
+             (list.size() < 16 || isValidEmailString(list[15])) &&
+             (list.size() < 17 || isValidEmailString(list[16])) &&
+             (list.size() < 18 || isValidEmailString(list[17])) &&
+             (list.size() < 19 || isValidEmailString(list[18])) &&
+             (list.size() < 20 || isValidEmailString(list[19])) &&
+             (list.size() < 21 || isValidEmailString(list[20])) &&
+             (list.size() < 22 || isValidEmailString(list[21])) &&
+             (list.size() < 23 || isValidEmailString(list[22])) &&
+             (list.size() < 24 || isValidEmailString(list[23])) &&
+             (list.size() < 25 || isValidEmailString(list[24]));
     }
 
     function isValidEmailListForOwner(list, ownerEmail) {
@@ -72,6 +98,7 @@ service cloud.firestore {
              data.ownerUid.size() >= 1 &&
              data.ownerUid.size() <= 128 &&
              isValidEmailListForOwner(data.allowedEmails, data.ownerEmail) &&
+             isValidEmailListElements(data.allowedEmails) &&
              (!('memberPermissions' in data) || isValidMemberPermissionsMap(data.memberPermissions)) &&
              data.migratedLegacyReturns is bool &&
              data.seededSampleData is bool;
@@ -122,13 +149,14 @@ service cloud.firestore {
              data.totalValue is int &&
              data.totalValue >= 0 &&
              data.totalValue <= 100000000000 &&
+             data.totalValue == data.quantity * data.unitPrice &&
              data.reason is string &&
              data.reason.size() >= 1 &&
              data.reason.size() <= 200 &&
              data.status is string &&
              data.status in ['WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED'] &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
-             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 250000)) &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 250000 && data.photoBase64.matches('^[A-Za-z0-9+/=]*$'))) &&
              (!('resolutionType' in data) || (data.resolutionType is string && data.resolutionType in ['NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE'])) &&
              (!('followUpNote' in data) || (data.followUpNote is string && data.followUpNote.size() <= 500));
     }
@@ -183,14 +211,12 @@ service cloud.firestore {
       }
 
       function hasPermFor(store, email, permKey) {
-        let hasCustom = ('memberPermissions' in store) && (email in store.memberPermissions);
         return store.ownerEmail == email || (
-          (email in store.allowedEmails) && (
-            !hasCustom || (
-              store.memberPermissions[email] is map &&
-              store.memberPermissions[email].get(permKey, false) == true
-            )
-          )
+          (email in store.allowedEmails) &&
+          ('memberPermissions' in store) &&
+          (email in store.memberPermissions) &&
+          store.memberPermissions[email] is map &&
+          store.memberPermissions[email].get(permKey, false) == true
         );
       }
 
@@ -408,6 +434,7 @@ service cloud.firestore {
                          isValidId(historyId) &&
                          isActiveStoreAdmin() &&
                          isValidEmailListForOwner(incoming().allowedEmails, incoming().ownerEmail) &&
+                         isValidEmailListElements(incoming().allowedEmails) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['allowedEmails', 'ownerEmail']);
 
         // STRICT RBAC: Only active Store Admin can delete audit trail records
@@ -418,103 +445,22 @@ service cloud.firestore {
       }
     }
 
-    // Legacy user-scoped data (retained for automatic 1-time Admin migration into /stores/toko_utama)
+    // Legacy user-scoped data (read-only for automatic 1-time Admin migration into /stores/toko_utama)
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if isOwner(userId) && isVerifiedEmail() && isValidId(userId);
       allow list: if false;
-
-      allow create: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       incoming().keys().hasAll(['userId', 'seededSampleData', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'seededSampleData', 'createdAt', 'updatedAt']) &&
-                       incoming().createdAt is timestamp &&
-                       incoming().createdAt <= request.time &&
-                       incoming().updatedAt is timestamp &&
-                       incoming().updatedAt <= request.time &&
-                       isValidUserProfile(incoming(), userId);
-
-      allow update: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       isValidUserProfile(incoming(), userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().updatedAt is timestamp &&
-                       incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'seededSampleData', 'updatedAt']);
-
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow create, update, delete: if false;
 
       match /returns/{returnId} {
-        allow get: if isOwner(userId) && isValidId(returnId);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-                         isValidId(returnId) &&
-                         incoming().keys().hasAll([
-                           'userId', 'returnNumber', 'requestDateEpochDay', 'staffName',
-                           'returnType', 'partnerName', 'itemName', 'sku',
-                           'quantity', 'unit', 'unitPrice', 'totalValue',
-                           'reason', 'status', 'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'userId', 'returnNumber', 'requestDateEpochDay', 'staffName',
-                           'returnType', 'partnerName', 'itemName', 'sku',
-                           'quantity', 'unit', 'unitPrice', 'totalValue',
-                           'reason', 'status', 'notes', 'photoBase64',
-                           'resolutionType', 'followUpNote', 'createdAt', 'updatedAt'
-                         ]) &&
-                         incoming().createdAt is timestamp &&
-                         incoming().createdAt <= request.time &&
-                         incoming().updatedAt is timestamp &&
-                         incoming().updatedAt <= request.time &&
-                         isValidUserReturnItem(incoming(), userId);
-
-        allow update: if isOwner(userId) &&
-                         isValidId(returnId) &&
-                         isValidUserReturnItem(incoming(), userId) &&
-                         incoming().userId == existing().userId &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().updatedAt is timestamp &&
-                         incoming().updatedAt <= request.time &&
-                         (
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'resolutionType', 'followUpNote', 'updatedAt'
-                           ]) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'returnNumber', 'requestDateEpochDay', 'staffName',
-                             'returnType', 'partnerName', 'itemName', 'sku',
-                             'quantity', 'unit', 'unitPrice', 'totalValue',
-                             'reason', 'status', 'notes', 'photoBase64',
-                             'resolutionType', 'followUpNote', 'updatedAt'
-                           ])
-                         );
-
-        allow delete: if isOwner(userId) && isValidId(returnId);
+        allow get: if isOwner(userId) && isVerifiedEmail() && isValidId(returnId);
+        allow list: if isOwner(userId) && isVerifiedEmail();
+        allow create, update, delete: if false;
       }
 
       match /return_history/{historyId} {
-        allow get: if isOwner(userId) && isValidId(historyId);
-        allow list: if isOwner(userId);
-
-        allow create: if isOwner(userId) &&
-                         isValidId(historyId) &&
-                         incoming().keys().hasAll([
-                           'userId', 'returnId', 'returnNumber', 'previousStatus',
-                           'newStatus', 'resolutionType', 'followUpNote',
-                           'changedBy', 'changedAt'
-                         ]) &&
-                         incoming().keys().hasOnly([
-                           'userId', 'returnId', 'returnNumber', 'previousStatus',
-                           'newStatus', 'resolutionType', 'followUpNote',
-                           'changedBy', 'changedAt'
-                         ]) &&
-                         incoming().changedAt is timestamp &&
-                         incoming().changedAt <= request.time &&
-                         isValidUserReturnHistory(incoming(), userId);
-
-        allow update: if false;
-
-        allow delete: if isOwner(userId) && isValidId(historyId);
+        allow get: if isOwner(userId) && isVerifiedEmail() && isValidId(historyId);
+        allow list: if isOwner(userId) && isVerifiedEmail();
+        allow create, update, delete: if false;
       }
     }
   }

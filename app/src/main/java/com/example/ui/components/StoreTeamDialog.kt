@@ -349,7 +349,7 @@ fun StoreTeamDialog(
                             } else {
                                 memberPermissions.entries
                                     .firstOrNull { it.key.equals(email, ignoreCase = true) }
-                                    ?.value ?: MemberPermissions()
+                                    ?.value ?: MemberPermissions.READ_ONLY
                             }
 
                             Surface(

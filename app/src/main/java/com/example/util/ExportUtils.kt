@@ -69,12 +69,26 @@ object ExportUtils {
     }
 
     private fun escapeCsv(value: String): String {
-        val clean = value.replace("\r\n", " ").replace('\n', ' ')
-        val needsQuotes = clean.contains(',') || clean.contains('"') || clean.contains(';')
-        return if (needsQuotes) {
-            "\"${clean.replace("\"", "\"\"")}\""
+        val noNewlines = value
+            .replace("\r\n", " ")
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+        val trimmedStart = noNewlines.trimStart()
+        val formulaSafe = if (
+            trimmedStart.isNotEmpty() &&
+            trimmedStart[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')
+        ) {
+            "'$noNewlines"
         } else {
-            clean
+            noNewlines
+        }
+        val needsQuotes = formulaSafe.contains(',') ||
+            formulaSafe.contains('"') ||
+            formulaSafe.contains(';')
+        return if (needsQuotes) {
+            "\"${formulaSafe.replace("\"", "\"\"")}\""
+        } else {
+            formulaSafe
         }
     }
 
@@ -187,8 +201,10 @@ object ExportUtils {
 
     fun printSingleReturnPdf(context: Context, item: ReturnItem) {
         val resLabel = item.safeResolutionType().let { if (it == ResolutionType.NONE) "-" else it.labelId }
-        val photoHtml = if (item.photoBase64.isNotBlank()) {
-            """<div style="margin-top:14px;"><strong>Bukti Foto:</strong><br><img src="data:image/jpeg;base64,${item.photoBase64}" style="max-width:240px;border-radius:8px;margin-top:6px;border:1px solid #CBD5E1;" /></div>"""
+        val cleanPhoto = item.photoBase64.trim()
+        val isSafeBase64 = cleanPhoto.isNotEmpty() && BASE64_REGEX.matches(cleanPhoto)
+        val photoHtml = if (isSafeBase64) {
+            """<div style="margin-top:14px;"><strong>Bukti Foto:</strong><br><img src="data:image/jpeg;base64,${esc(cleanPhoto)}" style="max-width:240px;border-radius:8px;margin-top:6px;border:1px solid #CBD5E1;" /></div>"""
         } else {
             ""
         }
@@ -254,4 +270,6 @@ object ExportUtils {
     }
 
     private fun esc(input: String): String = TextUtils.htmlEncode(input)
+
+    private val BASE64_REGEX = Regex("^[A-Za-z0-9+/=]+$")
 }

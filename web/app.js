@@ -60,6 +60,11 @@ const ADMIN_EMAIL = "santopmkt6@gmail.com";
 const MAX_ALLOWED_MEMBERS = 25;
 const BATCH_CHUNK_SIZE = 400;
 const EMAIL_REGEX = /^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const BASE64_REGEX = /^[A-Za-z0-9+/=]*$/;
+
+function readOnlyPermissions() {
+  return { create: false, edit: false, updateStatus: false, export: false };
+}
 
 // State Aplikasi
 const state = {
@@ -70,7 +75,7 @@ const state = {
   isAdmin: false,
   allowedEmails: [],
   memberPermissions: {},
-  permissions: { create: true, edit: true, updateStatus: true, export: true },
+  permissions: readOnlyPermissions(),
   returns: [],
   history: [],
   loading: true,
@@ -477,12 +482,12 @@ function fullPermissions() {
 }
 
 function normalizePermissionsObj(raw) {
-  if (!raw || typeof raw !== "object") return fullPermissions();
+  if (!raw || typeof raw !== "object") return readOnlyPermissions();
   return {
-    create: raw.create !== false,
-    edit: raw.edit !== false,
-    updateStatus: raw.updateStatus !== false,
-    export: raw.export !== false
+    create: raw.create === true,
+    edit: raw.edit === true,
+    updateStatus: raw.updateStatus === true,
+    export: raw.export === true
   };
 }
 
@@ -507,7 +512,7 @@ function getEffectiveMemberPermissions(storeData, emailLower) {
   if (cleanEmail && cleanEmail === cleanOwner) return fullPermissions();
   const map = storeData?.memberPermissions;
   if (!map || typeof map !== "object" || !(cleanEmail in map)) {
-    return fullPermissions();
+    return readOnlyPermissions();
   }
   return normalizePermissionsObj(map[cleanEmail]);
 }
@@ -896,8 +901,36 @@ function mapAuthError(err) {
   return err?.message || "Gagal masuk dengan akun Google.";
 }
 
+function clearSensitiveWorkspaceState() {
+  state.accessStatus = "loading";
+  state.storeWorkspace = null;
+  state.ownerEmail = ADMIN_EMAIL;
+  state.isAdmin = false;
+  state.allowedEmails = [];
+  state.memberPermissions = {};
+  state.permissions = readOnlyPermissions();
+  state.returns = [];
+  state.history = [];
+  state.loading = false;
+  state.loadError = null;
+  state.editingId = null;
+  state.activeDetailId = null;
+  state.activeStatusId = null;
+  state.activeDeleteId = null;
+  state.formPhotoBase64 = "";
+
+  el.returnsTableBody.innerHTML = "";
+  el.returnsMobileList.innerHTML = "";
+  el.teamMemberList.innerHTML = "";
+  el.detailModalBody.innerHTML = "";
+  el.userAvatar.textContent = "";
+  el.userName.textContent = "";
+  ["form-modal", "detail-modal", "status-modal", "delete-modal", "export-modal", "team-modal"].forEach(closeModal);
+}
+
 async function handleSignOut() {
   stopListeners();
+  clearSensitiveWorkspaceState();
   await signOut(auth);
   showToast("Berhasil keluar dari akun Google.");
 }
@@ -975,7 +1008,7 @@ async function initializeSessionWorkspace(user) {
   state.isAdmin = false;
   state.allowedEmails = [];
   state.memberPermissions = {};
-  state.permissions = fullPermissions();
+  state.permissions = readOnlyPermissions();
   el.noAccessEmail.textContent = emailLower || "(Email tidak tersedia)";
   updateHeaderRoleUi();
   renderDashboard();
@@ -996,7 +1029,7 @@ async function initializeSessionWorkspace(user) {
     state.storeWorkspace = res.store;
     state.allowedEmails = res.allowedEmails;
     state.memberPermissions = res.memberPermissions || {};
-    state.permissions = res.permissions || fullPermissions();
+    state.permissions = res.permissions || readOnlyPermissions();
     updateHeaderRoleUi();
     startFirestoreListeners(emailLower);
   } catch (err) {
@@ -1011,22 +1044,28 @@ async function initializeSessionWorkspace(user) {
 onAuthStateChanged(auth, async (user) => {
   stopListeners();
   state.user = user;
-  state.returns = [];
-  state.history = [];
 
   if (!user) {
+    clearSensitiveWorkspaceState();
     el.appView.classList.add("hidden");
     el.authView.classList.remove("hidden");
     return;
   }
 
+  state.returns = [];
+  state.history = [];
   el.authView.classList.add("hidden");
   el.appView.classList.remove("hidden");
 
   const displayName = user.displayName || user.email || "Kasir Toko";
   el.userName.textContent = displayName;
-  if (user.photoURL) {
-    el.userAvatar.innerHTML = `<img src="${escapeHtml(user.photoURL)}" alt="Avatar" />`;
+  el.userAvatar.textContent = "";
+  const photoUrl = typeof user.photoURL === "string" ? user.photoURL.trim() : "";
+  if (photoUrl.startsWith("https://")) {
+    const img = document.createElement("img");
+    img.src = photoUrl;
+    img.alt = "Avatar";
+    el.userAvatar.appendChild(img);
   } else {
     el.userAvatar.textContent = displayName.charAt(0).toUpperCase();
   }
@@ -1481,7 +1520,8 @@ el.fReasonPreset.addEventListener("change", () => {
 });
 
 function setFormPhoto(rawBase64) {
-  state.formPhotoBase64 = rawBase64 || "";
+  const candidate = typeof rawBase64 === "string" ? rawBase64.trim().slice(0, 250000) : "";
+  state.formPhotoBase64 = candidate && BASE64_REGEX.test(candidate) ? candidate : "";
   if (state.formPhotoBase64) {
     el.fPhotoPreview.src = `data:image/jpeg;base64,${state.formPhotoBase64}`;
     el.fPhotoPreview.classList.remove("hidden");
@@ -1626,7 +1666,11 @@ el.returnForm.addEventListener("submit", async (e) => {
   const resolutionType = el.fResolution.value;
   const followUpNote = el.fFollowUp.value.trim().slice(0, 500);
   const notes = el.fNotes.value.trim().slice(0, 1000);
-  const photoBase64 = (state.formPhotoBase64 || "").slice(0, 250000);
+  const rawPhoto = typeof state.formPhotoBase64 === "string" ? state.formPhotoBase64.trim().slice(0, 250000) : "";
+  if (rawPhoto && !BASE64_REGEX.test(rawPhoto)) {
+    return showToast("Format foto bukti tidak valid.", "error");
+  }
+  const photoBase64 = rawPhoto;
 
   if (returnNumber.length < 3) return showToast("Nomor retur minimal 3 karakter.", "error");
   if (!staffName || !partnerName || !itemName || !sku || !reason) {
@@ -1768,11 +1812,12 @@ function renderDetailModalContent(item) {
     : "Belum Ditentukan";
   const itemHistory = getItemHistory(item);
 
-  const photoSection = item.photoBase64
+  const cleanPhoto = typeof item.photoBase64 === "string" ? item.photoBase64.trim() : "";
+  const photoSection = cleanPhoto && BASE64_REGEX.test(cleanPhoto)
     ? `
       <div>
         <div class="field"><label>Bukti Foto Barang</label></div>
-        <img src="data:image/jpeg;base64,${escapeHtml(item.photoBase64)}" alt="Bukti foto retur" style="max-width:100%;max-height:260px;border-radius:12px;border:1px solid var(--border-hairline);margin-top:6px;" />
+        <img src="data:image/jpeg;base64,${escapeHtml(cleanPhoto)}" alt="Bukti foto retur" style="max-width:100%;max-height:260px;border-radius:12px;border:1px solid var(--border-hairline);margin-top:6px;" />
       </div>
     `
     : "";
@@ -1955,12 +2000,12 @@ async function syncAllowedEmailsEverywhereWeb(updatedAllowed, updatedMemberPermi
     normalized,
     state.ownerEmail
   );
-
-  await updateDoc(doc(db, "stores", MAIN_STORE_ID), {
+  const storeRef = doc(db, "stores", MAIN_STORE_ID);
+  const storeUpdatePayload = {
     allowedEmails: normalized,
     memberPermissions: sanitizedPerms,
     updatedAt: serverTimestamp()
-  });
+  };
 
   const returnsSnap = await getDocs(
     query(
@@ -1975,22 +2020,28 @@ async function syncAllowedEmailsEverywhereWeb(updatedAllowed, updatedMemberPermi
     )
   );
 
-  const ops = [];
+  const childOps = [];
   returnsSnap.forEach((d) => {
-    ops.push({
+    childOps.push({
       type: "update",
       ref: d.ref,
       data: { allowedEmails: normalized, updatedAt: serverTimestamp() }
     });
   });
   histSnap.forEach((d) => {
-    ops.push({
+    childOps.push({
       type: "update",
       ref: d.ref,
       data: { allowedEmails: normalized }
     });
   });
-  await commitChunkedOps(ops);
+
+  if (childOps.length + 1 <= BATCH_CHUNK_SIZE) {
+    await commitChunkedOps([{ type: "update", ref: storeRef, data: storeUpdatePayload }, ...childOps]);
+  } else {
+    await updateDoc(storeRef, storeUpdatePayload);
+    await commitChunkedOps(childOps);
+  }
   state.allowedEmails = normalized;
   state.memberPermissions = sanitizedPerms;
   updateHeaderRoleUi();
@@ -2187,7 +2238,7 @@ el.teamMemberList.addEventListener("click", async (e) => {
     transferBtn.disabled = true;
     try {
       const currentOwner = state.ownerEmail;
-      // Step 1: While caller is still ownerEmail in Firestore, update ownerEmail on returns & history
+      const storeRef = doc(db, "stores", MAIN_STORE_ID);
       const returnsSnap = await getDocs(
         query(
           collection(db, "stores", MAIN_STORE_ID, "returns"),
@@ -2200,36 +2251,41 @@ el.teamMemberList.addEventListener("click", async (e) => {
           where("allowedEmails", "array-contains", currentOwner)
         )
       );
-      const ops = [];
+      const childOps = [];
       returnsSnap.forEach((d) => {
-        ops.push({
+        childOps.push({
           type: "update",
           ref: d.ref,
           data: { ownerEmail: targetEmail, updatedAt: serverTimestamp() }
         });
       });
       histSnap.forEach((d) => {
-        ops.push({
+        childOps.push({
           type: "update",
           ref: d.ref,
           data: { ownerEmail: targetEmail }
         });
       });
-      await commitChunkedOps(ops);
 
-      // Step 2: Transfer /stores/toko_utama ownership
       const reorderedAllowed = normalizeAllowedEmails(state.allowedEmails, targetEmail);
       const nextPerms = sanitizeMemberPermissionsMap(
         { ...state.memberPermissions, [currentOwner]: fullPermissions() },
         reorderedAllowed,
         targetEmail
       );
-      await updateDoc(doc(db, "stores", MAIN_STORE_ID), {
+      const storeUpdatePayload = {
         ownerEmail: targetEmail,
         allowedEmails: reorderedAllowed,
         memberPermissions: nextPerms,
         updatedAt: serverTimestamp()
-      });
+      };
+
+      if (childOps.length + 1 <= BATCH_CHUNK_SIZE) {
+        await commitChunkedOps([...childOps, { type: "update", ref: storeRef, data: storeUpdatePayload }]);
+      } else {
+        await commitChunkedOps(childOps);
+        await updateDoc(storeRef, storeUpdatePayload);
+      }
 
       state.ownerEmail = targetEmail;
       state.isAdmin = false;

@@ -63,7 +63,7 @@
         },
         "memberPermissions": {
           "type": "object",
-          "description": "Per-member task permission map keyed by lowercase email ({ create, edit, updateStatus, export })."
+          "description": "Per-member task permission map keyed by lowercase email ({ create, edit, updateStatus, export }); defaults to read-only (all false) until assigned by Admin."
         },
         "migratedLegacyReturns": {
           "type": "boolean",
@@ -298,15 +298,15 @@
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Legacy user profile document retained for 1-time migration."
+      "description": "Legacy user profile document locked read-only (verified owner get only) for 1-time migration."
     },
     "/users/{userId}/returns/{returnId}": {
       "schema": { "$ref": "#/entities/ReturnItem" },
-      "description": "Legacy user-scoped retail product return records."
+      "description": "Legacy user-scoped product return records locked read-only (verified owner only) for 1-time migration."
     },
     "/users/{userId}/return_history/{historyId}": {
       "schema": { "$ref": "#/entities/ReturnStatusHistory" },
-      "description": "Legacy user-scoped audit history of return status changes."
+      "description": "Legacy user-scoped audit history locked read-only (verified owner only) for 1-time migration."
     }
   }
 }

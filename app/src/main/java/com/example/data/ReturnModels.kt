@@ -87,6 +87,15 @@ data class MemberPermissions(
         "updateStatus" to updateStatus,
         "export" to export
     )
+
+    companion object {
+        val READ_ONLY = MemberPermissions(
+            create = false,
+            edit = false,
+            updateStatus = false,
+            export = false
+        )
+    }
 }
 
 @Keep
@@ -117,7 +126,7 @@ data class StoreWorkspace(
         if (isOwner(normalized)) return MemberPermissions()
         return memberPermissions.entries
             .firstOrNull { it.key.trim().lowercase() == normalized }
-            ?.value ?: MemberPermissions()
+            ?.value ?: MemberPermissions.READ_ONLY
     }
 }
 

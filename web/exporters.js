@@ -113,12 +113,19 @@ export function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+const BASE64_PHOTO_REGEX = /^[A-Za-z0-9+/=]+$/;
+
 function escapeCsv(value) {
-  const clean = String(value ?? "").replace(/\r\n/g, " ").replace(/\n/g, " ");
-  if (clean.includes(",") || clean.includes('"') || clean.includes(";")) {
-    return `"${clean.replace(/"/g, '""')}"`;
+  const clean = String(value ?? "").replace(/\r\n/g, " ").replace(/\n/g, " ").replace(/\r/g, " ");
+  const trimmedStart = clean.replace(/^[ \u00A0]+/, "");
+  const formulaSafe =
+    trimmedStart.length > 0 && ["=", "+", "-", "@", "\t", "\r"].includes(trimmedStart[0])
+      ? `'${clean}`
+      : clean;
+  if (formulaSafe.includes(",") || formulaSafe.includes('"') || formulaSafe.includes(";")) {
+    return `"${formulaSafe.replace(/"/g, '""')}"`;
   }
-  return clean;
+  return formulaSafe;
 }
 
 export function buildCsvContent(items) {
@@ -437,8 +444,9 @@ export function printSingleReturnHtml(item, historyList) {
     ? (RESOLUTION_LABELS[item.resolutionType] || "-")
     : "-";
 
-  const photoHtml = item.photoBase64
-    ? `<div style="margin-top:14px;"><strong>Bukti Foto:</strong><br><img src="data:image/jpeg;base64,${escapeHtml(item.photoBase64)}" style="max-width:240px;border-radius:8px;margin-top:6px;border:1px solid #CBD5E1;" /></div>`
+  const cleanPhoto = typeof item.photoBase64 === "string" ? item.photoBase64.trim() : "";
+  const photoHtml = cleanPhoto && BASE64_PHOTO_REGEX.test(cleanPhoto)
+    ? `<div style="margin-top:14px;"><strong>Bukti Foto:</strong><br><img src="data:image/jpeg;base64,${escapeHtml(cleanPhoto)}" style="max-width:240px;border-radius:8px;margin-top:6px;border:1px solid #CBD5E1;" /></div>`
     : "";
 
   const historyHtml = historyList.length > 0
@@ -520,8 +528,8 @@ export function compressImageFileToRawBase64(file) {
           quality -= 0.12;
         }
 
-        if (!rawBase64 || rawBase64.length > 240000) {
-          reject(new Error("Ukuran foto masih terlalu besar setelah kompresi. Gunakan foto yang lebih kecil."));
+        if (!rawBase64 || rawBase64.length > 240000 || !BASE64_PHOTO_REGEX.test(rawBase64)) {
+          reject(new Error("Ukuran foto masih terlalu besar atau format tidak valid setelah kompresi."));
         } else {
           resolve(rawBase64);
         }

@@ -589,7 +589,6 @@ class ReturnRepository(
                 "Akun $targetEmail harus terdaftar sebagai anggota terlebih dahulu."
             }
 
-            // Step 1: While caller is still store.ownerEmail in Firestore, update ownerEmail on returns & history
             val returnsSnap = storeReturnsCollection()
                 .whereArrayContains("allowedEmails", callerEmail)
                 .get()
@@ -599,9 +598,25 @@ class ReturnRepository(
                 .get()
                 .await()
 
-            val ops = mutableListOf<BatchWriteOp>()
+            val reorderedAllowed = normalizeAllowedEmails(currentList, targetEmail)
+            val nextPerms = sanitizeMemberPermissions(
+                raw = workspace.memberPermissions,
+                allowedEmails = reorderedAllowed,
+                ownerEmail = targetEmail
+            ).toMutableMap()
+            nextPerms.remove(targetEmail)
+            nextPerms[currentOwnerEmail] = MemberPermissions()
+
+            val storeUpdatePayload = mapOf(
+                "ownerEmail" to targetEmail,
+                "allowedEmails" to reorderedAllowed,
+                "memberPermissions" to serializeMemberPermissions(nextPerms),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val childOps = mutableListOf<BatchWriteOp>()
             returnsSnap.documents.forEach { doc ->
-                ops.add(
+                childOps.add(
                     BatchWriteOp.UpdateOp(
                         doc.reference,
                         mapOf(
@@ -612,33 +627,23 @@ class ReturnRepository(
                 )
             }
             historySnap.documents.forEach { doc ->
-                ops.add(
+                childOps.add(
                     BatchWriteOp.UpdateOp(
                         doc.reference,
                         mapOf("ownerEmail" to targetEmail)
                     )
                 )
             }
-            commitChunkedOps(ops)
 
-            // Step 2: Transfer /stores/toko_utama ownership; keep former Admin as full-task staff member
-            val reorderedAllowed = normalizeAllowedEmails(currentList, targetEmail)
-            val nextPerms = sanitizeMemberPermissions(
-                raw = workspace.memberPermissions,
-                allowedEmails = reorderedAllowed,
-                ownerEmail = targetEmail
-            ).toMutableMap()
-            nextPerms.remove(targetEmail)
-            nextPerms[currentOwnerEmail] = MemberPermissions()
-
-            storeRef.update(
-                mapOf(
-                    "ownerEmail" to targetEmail,
-                    "allowedEmails" to reorderedAllowed,
-                    "memberPermissions" to serializeMemberPermissions(nextPerms),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            // Use a single atomic WriteBatch when total ops fit within chunk limit (pre-batch rules see active owner)
+            if (childOps.size + 1 <= BATCH_CHUNK_SIZE) {
+                commitChunkedOps(childOps + BatchWriteOp.UpdateOp(storeRef, storeUpdatePayload))
+            } else {
+                // Step 1: While caller is still store.ownerEmail in Firestore, update ownerEmail on returns & history
+                commitChunkedOps(childOps)
+                // Step 2: Transfer /stores/toko_utama ownership
+                storeRef.update(storeUpdatePayload).await()
+            }
 
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -656,14 +661,12 @@ class ReturnRepository(
         ownerEmail: String
     ) {
         val normalized = normalizeAllowedEmails(updatedAllowed, ownerEmail)
-        // Update store doc FIRST so security rules' get() sees the latest list
-        storeDocRef(StoreConstants.MAIN_STORE_ID).update(
-            mapOf(
-                "allowedEmails" to normalized,
-                "memberPermissions" to serializeMemberPermissions(updatedPermissions),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val storeRef = storeDocRef(StoreConstants.MAIN_STORE_ID)
+        val storeUpdatePayload = mapOf(
+            "allowedEmails" to normalized,
+            "memberPermissions" to serializeMemberPermissions(updatedPermissions),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
 
         val returnsSnap = storeReturnsCollection()
             .whereArrayContains("allowedEmails", callerEmail)
@@ -674,9 +677,9 @@ class ReturnRepository(
             .get()
             .await()
 
-        val ops = mutableListOf<BatchWriteOp>()
+        val childOps = mutableListOf<BatchWriteOp>()
         returnsSnap.documents.forEach { doc ->
-            ops.add(
+            childOps.add(
                 BatchWriteOp.UpdateOp(
                     doc.reference,
                     mapOf(
@@ -687,14 +690,21 @@ class ReturnRepository(
             )
         }
         historySnap.documents.forEach { doc ->
-            ops.add(
+            childOps.add(
                 BatchWriteOp.UpdateOp(
                     doc.reference,
                     mapOf("allowedEmails" to normalized)
                 )
             )
         }
-        commitChunkedOps(ops)
+
+        if (childOps.size + 1 <= BATCH_CHUNK_SIZE) {
+            commitChunkedOps(listOf(BatchWriteOp.UpdateOp(storeRef, storeUpdatePayload)) + childOps)
+        } else {
+            // Update store doc FIRST so security rules' get() sees the latest list for subsequent batches
+            storeRef.update(storeUpdatePayload).await()
+            commitChunkedOps(childOps)
+        }
     }
 
     private suspend fun fetchActiveStoreMembership(): ActiveStoreMembership {
@@ -794,7 +804,7 @@ class ReturnRepository(
                 "reason" to item.reason.trim().take(200),
                 "status" to item.safeStatus().name,
                 "notes" to item.notes.trim().take(1000),
-                "photoBase64" to item.photoBase64.take(250000),
+                "photoBase64" to sanitizePhotoBase64(item.photoBase64),
                 "resolutionType" to item.safeResolutionType().name,
                 "followUpNote" to item.followUpNote.trim().take(500),
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -985,7 +995,14 @@ class ReturnRepository(
         require(item.unit.trim().isNotEmpty()) { "Satuan barang wajib diisi." }
         require(item.unitPrice in 0L..1000000000L) { "Harga satuan tidak valid." }
         require(item.reason.trim().isNotEmpty()) { "Alasan retur wajib diisi." }
-        require(item.photoBase64.length <= 250000) { "Ukuran foto bukti melebihi batas." }
+        val cleanPhoto = item.photoBase64.trim()
+        require(cleanPhoto.length <= 250000) { "Ukuran foto bukti melebihi batas." }
+        require(PHOTO_BASE64_REGEX.matches(cleanPhoto)) { "Format foto bukti tidak valid." }
+    }
+
+    private fun sanitizePhotoBase64(raw: String): String {
+        val trimmed = raw.trim().take(250000)
+        return if (PHOTO_BASE64_REGEX.matches(trimmed)) trimmed else ""
     }
 
     private fun buildCreatePayload(
@@ -1013,7 +1030,7 @@ class ReturnRepository(
             "reason" to item.reason.trim().take(200),
             "status" to item.safeStatus().name,
             "notes" to item.notes.trim().take(1000),
-            "photoBase64" to item.photoBase64.take(250000),
+            "photoBase64" to sanitizePhotoBase64(item.photoBase64),
             "resolutionType" to item.safeResolutionType().name,
             "followUpNote" to item.followUpNote.trim().take(500),
             "createdAt" to FieldValue.serverTimestamp(),
@@ -1054,7 +1071,7 @@ class ReturnRepository(
             "reason" to item.reason.trim().ifBlank { "Retur barang" }.take(200),
             "status" to item.safeStatus().name,
             "notes" to item.notes.trim().take(1000),
-            "photoBase64" to item.photoBase64.take(250000),
+            "photoBase64" to sanitizePhotoBase64(item.photoBase64),
             "resolutionType" to item.safeResolutionType().name,
             "followUpNote" to item.followUpNote.trim().take(500),
             "createdAt" to safeCreatedAt,
@@ -1118,6 +1135,7 @@ class ReturnRepository(
     private companion object {
         const val BATCH_CHUNK_SIZE = 400
         val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+        val PHOTO_BASE64_REGEX = Regex("^[A-Za-z0-9+/=]*$")
         val VALID_PREVIOUS_STATUSES = setOf(
             "NONE", "WAITING", "SENT_TO_SUPPLIER", "PROCESSING", "COMPLETED", "REJECTED"
         )

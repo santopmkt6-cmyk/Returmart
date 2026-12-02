@@ -83,7 +83,7 @@ data class ReturDashboardUiState(
     val isAdmin: Boolean = false,
     val allowedEmails: List<String> = emptyList(),
     val memberPermissions: Map<String, MemberPermissions> = emptyMap(),
-    val currentPermissions: MemberPermissions = MemberPermissions(),
+    val currentPermissions: MemberPermissions = MemberPermissions.READ_ONLY,
     val returnsUiState: UiState<List<ReturnItem>> = UiState.Loading,
     val allItems: List<ReturnItem> = emptyList(),
     val allHistory: List<ReturnStatusHistory> = emptyList(),
@@ -202,7 +202,7 @@ class ReturViewModel(
         val currentPermissions = if (isAdmin) {
             MemberPermissions()
         } else {
-            activeStore?.effectivePermissions(currentEmailLower) ?: MemberPermissions()
+            activeStore?.effectivePermissions(currentEmailLower) ?: MemberPermissions.READ_ONLY
         }
         val normalizedAllowed = activeStore?.allowedEmails?.map { it.trim().lowercase() }.orEmpty()
         val effectiveAccess = if (

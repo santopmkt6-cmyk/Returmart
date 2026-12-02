@@ -180,67 +180,76 @@ test("Unauthenticated user: denied read and write on user profile, returns, and 
   );
 });
 
-test("Authenticated owner: user profile create and update succeed, list fails", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const ts = new Date(Date.now() - 1000);
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).set({
+test("Legacy user path: verified owner can read for migration, unverified denied, and all writes/deletes denied", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const seedDb = context.firestore();
+    const ts = new Date(Date.now() - 1000);
+    await seedDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
       displayName: "Toko Berkah",
+      seededSampleData: true,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await seedDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("returns")
+      .doc("ret_001")
+      .set(validReturnPayload(ALICE_UID));
+    await seedDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("return_history")
+      .doc("hist_001")
+      .set(validHistoryPayload(ALICE_UID, "ret_001"));
+  });
+
+  // Unverified email cannot read legacy path
+  const unverifiedAlice = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: false })
+    .firestore();
+  await assertFails(unverifiedAlice.collection("users").doc(ALICE_UID).get());
+  await assertFails(unverifiedAlice.collection("users").doc(ALICE_UID).collection("returns").get());
+
+  // Verified owner can read legacy records for 1-time migration
+  const aliceDb = testEnv
+    .authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true })
+    .firestore();
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("returns").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("return_history").get());
+
+  // All writes & deletes on legacy path are strictly denied even for owner
+  const ts = new Date(Date.now() - 500);
+  await assertFails(aliceDb.collection("users").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "New",
       seededSampleData: false,
       createdAt: ts,
       updatedAt: ts,
     })
   );
-
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      seededSampleData: true,
-      updatedAt: new Date(Date.now() - 500),
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("returns").doc("ret_002").set(validReturnPayload(ALICE_UID))
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("returns").doc("ret_001").update({
+      status: "COMPLETED",
+      updatedAt: ts,
     })
   );
-
-  await assertFails(aliceDb.collection("users").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("returns").doc("ret_001").delete()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("return_history").doc("hist_001").delete()
+  );
 });
 
-test("Authenticated owner: legacy user return create, query, quick status update, full edit, and delete succeed", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const returnsCol = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("returns");
-
-  await assertSucceeds(
-    returnsCol.doc("ret_001").set(validReturnPayload(ALICE_UID))
-  );
-
-  const minimal = validReturnPayload(ALICE_UID, {
-    returnNumber: "RTR-20261201-002",
-    returnType: "CUSTOMER",
-    partnerName: "Ibu Siti",
-    status: "COMPLETED",
-    resolutionType: "EXCHANGE",
-  });
-  delete minimal.notes;
-  delete minimal.followUpNote;
-  await assertSucceeds(returnsCol.doc("ret_002").set(minimal));
-
-  await assertSucceeds(returnsCol.orderBy("requestDateEpochDay", "desc").get());
-
-  await assertSucceeds(
-    returnsCol.doc("ret_001").update({
-      status: "SENT_TO_SUPPLIER",
-      resolutionType: "CREDIT_NOTE",
-      followUpNote: "SJ-RET-2026-881",
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
-
-  await assertSucceeds(returnsCol.doc("ret_002").delete());
-});
-
-test("Cross-user isolation: Bob cannot read, list, update, or delete Alice's legacy returns or return_history", async () => {
+test("Cross-user isolation: Bob cannot read or list Alice's legacy returns or return_history", async () => {
   await testEnv.withSecurityRulesDisabled(async (context) => {
     await context
       .firestore()
@@ -258,7 +267,9 @@ test("Cross-user isolation: Bob cannot read, list, update, or delete Alice's leg
       .set(validHistoryPayload(ALICE_UID, "alice_ret"));
   });
 
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const bobDb = testEnv
+    .authenticatedContext(BOB_UID, { email: "bob@gmail.com", email_verified: true })
+    .firestore();
   const aliceReturns = bobDb
     .collection("users")
     .doc(ALICE_UID)
@@ -270,16 +281,7 @@ test("Cross-user isolation: Bob cannot read, list, update, or delete Alice's leg
 
   await assertFails(aliceReturns.doc("alice_ret").get());
   await assertFails(aliceReturns.get());
-  await assertFails(
-    aliceReturns.doc("alice_ret").update({
-      status: "REJECTED",
-      resolutionType: "NONE",
-      followUpNote: "Sabotage",
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
   await assertFails(aliceReturns.doc("alice_ret").delete());
-
   await assertFails(aliceHistory.doc("alice_hist").get());
   await assertFails(aliceHistory.get());
   await assertFails(aliceHistory.doc("alice_hist").delete());
@@ -510,24 +512,18 @@ test("Toko Utama RBAC: Admin invites cashier, edits storeName, cashier CANNOT de
   );
 });
 
-test("Granular task permissions: restricted cashier can only perform assigned tasks", async () => {
+test("Granular task permissions: unconfigured member defaults to read-only (Lihat Saja) and restricted cashier can only perform assigned tasks", async () => {
   const adminDb = adminContext().firestore();
   const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
   const adminReturnsCol = storeRef.collection("returns");
   const whitelist = [ADMIN_EMAIL, CASHIER_EMAIL];
 
+  // Setup store with CASHIER_EMAIL in allowedEmails but NO memberPermissions entry
   await assertSucceeds(
     storeRef.set(
       validStoreWorkspacePayload(ADMIN_UID, whitelist, {
         migratedLegacyReturns: true,
-        memberPermissions: {
-          [CASHIER_EMAIL]: {
-            create: true,
-            edit: false,
-            updateStatus: false,
-            export: false,
-          },
-        },
+        memberPermissions: {},
       })
     )
   );
@@ -538,6 +534,39 @@ test("Granular task permissions: restricted cashier can only perform assigned ta
   const cashierDb = cashierContext().firestore();
   const cashierReturnsCol = cashierDb.collection("stores").doc(MAIN_STORE_ID).collection("returns");
   const cashierHistoryCol = cashierDb.collection("stores").doc(MAIN_STORE_ID).collection("return_history");
+
+  // Unconfigured member defaults to READ-ONLY: can read, CANNOT create/edit/updateStatus
+  await assertSucceeds(
+    cashierReturnsCol.where("allowedEmails", "array-contains", CASHIER_EMAIL).get()
+  );
+  await assertFails(
+    cashierReturnsCol.doc("ret_default_denied").set(
+      validSharedReturnPayload(CASHIER_UID, whitelist)
+    )
+  );
+  await assertFails(
+    cashierReturnsCol.doc("ret_base_1").update({
+      status: "PROCESSING",
+      resolutionType: "NONE",
+      followUpNote: "Harus ditolak",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Admin explicitly grants create=true only
+  await assertSucceeds(
+    storeRef.update({
+      memberPermissions: {
+        [CASHIER_EMAIL]: {
+          create: true,
+          edit: false,
+          updateStatus: false,
+          export: false,
+        },
+      },
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
 
   // Cashier with create=true can create a new return + initial history
   await assertSucceeds(
@@ -695,34 +724,28 @@ test("Ownership transfer: Admin transfers primary ownership to registered member
     })
   );
 
-  // Step 1: Current Admin updates returns & history ownerEmail to new Admin
-  await assertSucceeds(
-    adminReturnsCol.doc("ret_xfer_1").update({
-      ownerEmail: CASHIER_EMAIL,
-      updatedAt: new Date(Date.now() - 350),
-    })
-  );
-  await assertSucceeds(
-    adminHistoryCol.doc("hist_xfer_1").update({
-      ownerEmail: CASHIER_EMAIL,
-    })
-  );
-
-  // Step 2: Current Admin transfers /stores/toko_utama ownerEmail to CASHIER_EMAIL
-  await assertSucceeds(
-    storeRef.update({
-      ownerEmail: CASHIER_EMAIL,
-      memberPermissions: {
-        [ADMIN_EMAIL]: {
-          create: true,
-          edit: true,
-          updateStatus: false,
-          export: true,
-        },
+  // Atomic single-batch ownership transfer: update returns, history, and /stores/toko_utama together
+  const transferBatch = adminDb.batch();
+  transferBatch.update(adminReturnsCol.doc("ret_xfer_1"), {
+    ownerEmail: CASHIER_EMAIL,
+    updatedAt: new Date(Date.now() - 350),
+  });
+  transferBatch.update(adminHistoryCol.doc("hist_xfer_1"), {
+    ownerEmail: CASHIER_EMAIL,
+  });
+  transferBatch.update(storeRef, {
+    ownerEmail: CASHIER_EMAIL,
+    memberPermissions: {
+      [ADMIN_EMAIL]: {
+        create: true,
+        edit: true,
+        updateStatus: false,
+        export: true,
       },
-      updatedAt: new Date(Date.now() - 300),
-    })
-  );
+    },
+    updatedAt: new Date(Date.now() - 300),
+  });
+  await assertSucceeds(transferBatch.commit());
 
   // Former Admin can NO LONGER edit storeName, manage team, or delete returns
   await assertFails(
@@ -764,32 +787,34 @@ test("Ownership transfer: Admin transfers primary ownership to registered member
   );
 });
 
-test("Security & schema guards: reject @DocumentId field, future timestamp, ghost fields, immutable mutation, invalid status/qty", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const returnsCol = aliceDb
-    .collection("users")
-    .doc(ALICE_UID)
-    .collection("returns");
+test("Security & schema guards: reject @DocumentId field, future timestamp, ghost fields, immutable mutation, invalid status/qty, totalValue mismatch, invalid photoBase64, uppercase email", async () => {
+  const adminDb = adminContext().firestore();
+  const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
+  const returnsCol = storeRef.collection("returns");
 
   await assertSucceeds(
-    returnsCol.doc("ret_valid").set(validReturnPayload(ALICE_UID))
+    storeRef.set(validStoreWorkspacePayload(ADMIN_UID, [ADMIN_EMAIL], { migratedLegacyReturns: true }))
+  );
+
+  await assertSucceeds(
+    returnsCol.doc("ret_valid").set(validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL]))
   );
 
   await assertFails(
     returnsCol
       .doc("ret_bad_id")
-      .set(validReturnPayload(ALICE_UID, { id: "ret_bad_id" }))
+      .set(validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL], { id: "ret_bad_id" }))
   );
 
   await assertFails(
     returnsCol
       .doc("ret_ghost")
-      .set(validReturnPayload(ALICE_UID, { isAdmin: true }))
+      .set(validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL], { isAdmin: true }))
   );
 
   await assertFails(
     returnsCol.doc("ret_future").set(
-      validReturnPayload(ALICE_UID, {
+      validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL], {
         createdAt: new Date(Date.now() + 60000),
       })
     )
@@ -798,13 +823,41 @@ test("Security & schema guards: reject @DocumentId field, future timestamp, ghos
   await assertFails(
     returnsCol
       .doc("ret_bad_status")
-      .set(validReturnPayload(ALICE_UID, { status: "UNKNOWN_STATUS" }))
+      .set(validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL], { status: "UNKNOWN_STATUS" }))
   );
 
   await assertFails(
     returnsCol
       .doc("ret_bad_qty")
-      .set(validReturnPayload(ALICE_UID, { quantity: 0 }))
+      .set(validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL], { quantity: 0, totalValue: 0 }))
+  );
+
+  // Reject manipulated totalValue != quantity * unitPrice
+  await assertFails(
+    returnsCol.doc("ret_bad_total").set(
+      validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL], {
+        quantity: 2,
+        unitPrice: 112000,
+        totalValue: 9999999,
+      })
+    )
+  );
+
+  // Reject non-Base64 injection payload in photoBase64
+  await assertFails(
+    returnsCol.doc("ret_bad_photo").set(
+      validSharedReturnPayload(ADMIN_UID, [ADMIN_EMAIL], {
+        photoBase64: "\" onerror=\"alert(1)",
+      })
+    )
+  );
+
+  // Reject uppercase email in store whitelist
+  await assertFails(
+    storeRef.update({
+      allowedEmails: [ADMIN_EMAIL, "KasirUpper@Gmail.com"],
+      updatedAt: new Date(Date.now() - 500),
+    })
   );
 
   await assertFails(

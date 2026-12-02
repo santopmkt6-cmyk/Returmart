@@ -1,10 +1,12 @@
 package com.example
 
+import com.example.data.MemberPermissions
 import com.example.data.ResolutionType
 import com.example.data.ReturnItem
 import com.example.data.ReturnStatus
 import com.example.data.ReturnStatusHistory
 import com.example.data.ReturnType
+import com.example.data.StoreWorkspace
 import com.example.util.CurrencyUtil
 import com.example.util.DateUtil
 import com.example.util.ExportUtils
@@ -12,6 +14,7 @@ import com.example.util.ReturnNumberUtil
 import com.example.util.SqlDialect
 import com.example.util.SqlExporter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -63,6 +66,62 @@ class ReturnUtilsTest {
         assertTrue(csv.contains("\"PT Sumber, Makmur\""))
         assertTrue(csv.contains("RTR-20261201-001"))
         assertTrue(csv.contains("Selesai"))
+    }
+
+    @Test
+    fun `buildCsvContent neutralizes formula injection characters`() {
+        val item = ReturnItem(
+            returnNumber = "RTR-20261202-001",
+            requestDateEpochDay = 20789L,
+            staffName = "=CMD('calc')",
+            returnType = ReturnType.CUSTOMER.name,
+            partnerName = "+SUM(1,2)",
+            itemName = "-1+1",
+            sku = "@SUM(A1:A2)",
+            quantity = 1L,
+            unit = "pcs",
+            unitPrice = 1000L,
+            totalValue = 1000L,
+            reason = "Uji formula",
+            status = ReturnStatus.WAITING.name,
+            resolutionType = ResolutionType.NONE.name,
+            followUpNote = "\t=HYPERLINK(\"https://example.com\")",
+            notes = "  =1+1"
+        )
+        val csv = ExportUtils.buildCsvContent(listOf(item))
+        assertTrue(csv.contains("'=CMD('calc')"))
+        assertTrue(csv.contains("\"'=CMD('calc')\"") || csv.contains("'=CMD('calc')"))
+        assertTrue(csv.contains("'+SUM(1,2)"))
+        assertTrue(csv.contains("'-1+1"))
+        assertTrue(csv.contains("'@SUM(A1:A2)"))
+        assertTrue(csv.contains("'\t=HYPERLINK"))
+        assertTrue(csv.contains("'  =1+1"))
+    }
+
+    @Test
+    fun `effectivePermissions enforces least privilege read-only default for unconfigured members`() {
+        val workspace = StoreWorkspace(
+            ownerEmail = "admin@toko.com",
+            allowedEmails = listOf("admin@toko.com", "kasir@toko.com", "gudang@toko.com"),
+            memberPermissions = mapOf(
+                "gudang@toko.com" to MemberPermissions(create = false, edit = false, updateStatus = true, export = false)
+            )
+        )
+
+        val adminPerms = workspace.effectivePermissions("admin@toko.com")
+        assertTrue(adminPerms.create && adminPerms.edit && adminPerms.updateStatus && adminPerms.export)
+
+        val unconfiguredPerms = workspace.effectivePermissions("kasir@toko.com")
+        assertFalse(unconfiguredPerms.create)
+        assertFalse(unconfiguredPerms.edit)
+        assertFalse(unconfiguredPerms.updateStatus)
+        assertFalse(unconfiguredPerms.export)
+
+        val configuredPerms = workspace.effectivePermissions("gudang@toko.com")
+        assertFalse(configuredPerms.create)
+        assertFalse(configuredPerms.edit)
+        assertTrue(configuredPerms.updateStatus)
+        assertFalse(configuredPerms.export)
     }
 
     @Test
