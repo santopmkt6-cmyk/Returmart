@@ -986,3 +986,93 @@ test("Anti-bypass & strict auth provider: reject anonymous, non-Google provider 
       .set(validSharedReturnPayload(ADMIN_UID, whitelist))
   );
 });
+
+test("Settlement & alarm fields: accept valid WRITE_OFF, deductionInvoiceNo, claimDeadlineEpochDay, salesWhatsapp and reject invalid inputs", async () => {
+  const adminDb = adminContext().firestore();
+  const storeRef = adminDb.collection("stores").doc(MAIN_STORE_ID);
+  const whitelist = [ADMIN_EMAIL, CASHIER_EMAIL];
+
+  await assertSucceeds(
+    storeRef.set(
+      validStoreWorkspacePayload(ADMIN_UID, whitelist, {
+        migratedLegacyReturns: true,
+        memberPermissions: {
+          [CASHIER_EMAIL]: {
+            create: true,
+            edit: false,
+            updateStatus: true,
+            export: true,
+          },
+        },
+      })
+    )
+  );
+
+  // Cashier with create+updateStatus can create CREDIT_NOTE with deductionInvoiceNo, deadline, and WA number
+  const cashierDb = cashierContext().firestore();
+  const cashierReturnsCol = cashierDb.collection("stores").doc(MAIN_STORE_ID).collection("returns");
+  const validCreditNoteRef = cashierReturnsCol.doc("ret_credit_note_1");
+  await assertSucceeds(
+    validCreditNoteRef.set(
+      validSharedReturnPayload(CASHIER_UID, whitelist, {
+        resolutionType: "CREDIT_NOTE",
+        deductionInvoiceNo: "FKT-2026-8810",
+        claimDeadlineEpochDay: 20795,
+        salesWhatsapp: "+62 812-3456-7890",
+      })
+    )
+  );
+
+  // Admin can record WRITE_OFF (Hangus / Musnahkan)
+  await assertSucceeds(
+    storeRef
+      .collection("returns")
+      .doc("ret_write_off_1")
+      .set(
+        validSharedReturnPayload(ADMIN_UID, whitelist, {
+          resolutionType: "WRITE_OFF",
+          claimDeadlineEpochDay: null,
+          salesWhatsapp: "",
+        })
+      )
+  );
+
+  // Status + compensation update with deductionInvoiceNo succeeds for cashier with updateStatus permission
+  await assertSucceeds(
+    validCreditNoteRef.update({
+      status: "COMPLETED",
+      resolutionType: "CREDIT_NOTE",
+      deductionInvoiceNo: "FKT-2026-9901",
+      followUpNote: "Dipakai potong nota baru",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Invalid salesWhatsapp (script injection / letters) must fail
+  await assertFails(
+    cashierReturnsCol.doc("ret_bad_wa").set(
+      validSharedReturnPayload(CASHIER_UID, whitelist, {
+        salesWhatsapp: "javascript:alert(1)",
+      })
+    )
+  );
+
+  // Invalid claimDeadlineEpochDay (negative) must fail
+  await assertFails(
+    cashierReturnsCol.doc("ret_bad_deadline").set(
+      validSharedReturnPayload(CASHIER_UID, whitelist, {
+        claimDeadlineEpochDay: -5,
+      })
+    )
+  );
+
+  // Unknown resolutionType must fail
+  await assertFails(
+    cashierReturnsCol.doc("ret_bad_res").set(
+      validSharedReturnPayload(CASHIER_UID, whitelist, {
+        resolutionType: "BARTER_INVALID",
+      })
+    )
+  );
+});
+

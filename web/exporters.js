@@ -16,9 +16,10 @@ export const STATUS_LABELS = {
 
 export const RESOLUTION_LABELS = {
   NONE: "Belum Ditentukan",
-  REFUND: "Refund Tunai/Transfer",
-  EXCHANGE: "Tukar Barang Baru",
-  CREDIT_NOTE: "Potong Nota / Kredit"
+  EXCHANGE: "Tukar Guling (1:1)",
+  CREDIT_NOTE: "Potong Nota / Faktur",
+  REFUND: "Refund Tunai / Transfer",
+  WRITE_OFF: "Hangus / Musnahkan (Non-Returable)"
 };
 
 export function todayEpochDay() {
@@ -143,7 +144,10 @@ export function buildCsvContent(items) {
     "Total Nilai (Rp)",
     "Alasan Retur",
     "Status",
-    "Metode Penyelesaian",
+    "Jenis Kompensasi",
+    "No. Faktur Pemotong",
+    "Batas Klaim / Expired",
+    "No. WA Sales",
     "Catatan Tindak Lanjut",
     "Catatan Tambahan"
   ].map(escapeCsv).join(",");
@@ -154,6 +158,10 @@ export function buildCsvContent(items) {
     const resLabel = item.resolutionType && item.resolutionType !== "NONE"
       ? (RESOLUTION_LABELS[item.resolutionType] || "-")
       : "-";
+    const deadlineText =
+      item.claimDeadlineEpochDay !== null && item.claimDeadlineEpochDay !== undefined
+        ? formatShortDate(item.claimDeadlineEpochDay)
+        : "-";
 
     return [
       item.returnNumber,
@@ -170,6 +178,9 @@ export function buildCsvContent(items) {
       item.reason,
       statusLabel,
       resLabel,
+      item.deductionInvoiceNo || "",
+      deadlineText,
+      item.salesWhatsapp || "",
       item.followUpNote || "",
       item.notes || ""
     ].map(escapeCsv).join(",");
@@ -221,7 +232,10 @@ export function buildSqlScript(dialect, items, historyItems) {
       "  total_value BIGINT UNSIGNED NOT NULL DEFAULT 0,",
       "  reason VARCHAR(200) NOT NULL,",
       "  status ENUM('WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED') NOT NULL DEFAULT 'WAITING',",
-      "  resolution_type ENUM('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE') NOT NULL DEFAULT 'NONE',",
+      "  resolution_type ENUM('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE', 'WRITE_OFF') NOT NULL DEFAULT 'NONE',",
+      "  deduction_invoice_no VARCHAR(60) NOT NULL DEFAULT '',",
+      "  claim_deadline_date DATE NULL,",
+      "  sales_whatsapp VARCHAR(30) NOT NULL DEFAULT '',",
       "  follow_up_note VARCHAR(500) NOT NULL DEFAULT '',",
       "  notes TEXT NOT NULL,",
       "  has_photo TINYINT(1) NOT NULL DEFAULT 0,",
@@ -241,7 +255,7 @@ export function buildSqlScript(dialect, items, historyItems) {
       "  return_number VARCHAR(40) NOT NULL,",
       "  previous_status ENUM('NONE', 'WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED') NOT NULL DEFAULT 'NONE',",
       "  new_status ENUM('WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED') NOT NULL,",
-      "  resolution_type ENUM('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE') NOT NULL DEFAULT 'NONE',",
+      "  resolution_type ENUM('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE', 'WRITE_OFF') NOT NULL DEFAULT 'NONE',",
       "  follow_up_note VARCHAR(500) NOT NULL DEFAULT '',",
       "  changed_by VARCHAR(80) NOT NULL,",
       "  changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,",
@@ -273,7 +287,10 @@ export function buildSqlScript(dialect, items, historyItems) {
       "  total_value INTEGER NOT NULL DEFAULT 0 CHECK (total_value >= 0),",
       "  reason TEXT NOT NULL,",
       "  status TEXT NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED')),",
-      "  resolution_type TEXT NOT NULL DEFAULT 'NONE' CHECK (resolution_type IN ('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE')),",
+      "  resolution_type TEXT NOT NULL DEFAULT 'NONE' CHECK (resolution_type IN ('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE', 'WRITE_OFF')),",
+      "  deduction_invoice_no TEXT NOT NULL DEFAULT '',",
+      "  claim_deadline_date TEXT NULL,",
+      "  sales_whatsapp TEXT NOT NULL DEFAULT '',",
       "  follow_up_note TEXT NOT NULL DEFAULT '',",
       "  notes TEXT NOT NULL DEFAULT '',",
       "  has_photo INTEGER NOT NULL DEFAULT 0 CHECK (has_photo IN (0, 1)),",
@@ -292,7 +309,7 @@ export function buildSqlScript(dialect, items, historyItems) {
       "  return_number TEXT NOT NULL,",
       "  previous_status TEXT NOT NULL DEFAULT 'NONE' CHECK (previous_status IN ('NONE', 'WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED')),",
       "  new_status TEXT NOT NULL CHECK (new_status IN ('WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED')),",
-      "  resolution_type TEXT NOT NULL DEFAULT 'NONE' CHECK (resolution_type IN ('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE')),",
+      "  resolution_type TEXT NOT NULL DEFAULT 'NONE' CHECK (resolution_type IN ('NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE', 'WRITE_OFF')),",
       "  follow_up_note TEXT NOT NULL DEFAULT '',",
       "  changed_by TEXT NOT NULL,",
       "  changed_at TEXT NOT NULL DEFAULT (datetime('now')),",
@@ -312,17 +329,21 @@ export function buildSqlScript(dialect, items, historyItems) {
       const updatedStr = formatSqlDateTime(item.updatedAt, item.requestDateEpochDay);
       const hasPhoto = item.photoBase64 ? 1 : 0;
 
+      const hasDead = item.claimDeadlineEpochDay !== null && item.claimDeadlineEpochDay !== undefined;
+      const deadSql = hasDead ? sqlStr(formatIsoDate(item.claimDeadlineEpochDay)) : "NULL";
+
       lines.push(
         "INSERT INTO returns (" +
           "id, return_number, request_date, staff_name, return_type, partner_name, " +
           "item_name, sku, quantity, unit, unit_price, total_value, reason, " +
-          "status, resolution_type, follow_up_note, notes, has_photo, created_at, updated_at" +
+          "status, resolution_type, deduction_invoice_no, claim_deadline_date, sales_whatsapp, follow_up_note, notes, has_photo, created_at, updated_at" +
           ") VALUES (" +
           `${sqlId}, ${sqlStr(item.returnNumber)}, ${sqlStr(formatIsoDate(item.requestDateEpochDay))}, ` +
           `${sqlStr(item.staffName)}, ${sqlStr(item.returnType)}, ${sqlStr(item.partnerName)}, ` +
           `${sqlStr(item.itemName)}, ${sqlStr(item.sku)}, ${item.quantity}, ${sqlStr(item.unit)}, ` +
           `${item.unitPrice}, ${item.totalValue}, ${sqlStr(item.reason)}, ` +
           `${sqlStr(item.status)}, ${sqlStr(item.resolutionType || "NONE")}, ` +
+          `${sqlStr(item.deductionInvoiceNo || "")}, ${deadSql}, ${sqlStr(item.salesWhatsapp || "")}, ` +
           `${sqlStr(item.followUpNote || "")}, ${sqlStr(item.notes || "")}, ${hasPhoto}, ${sqlStr(createdStr)}, ${sqlStr(updatedStr)}` +
           ");"
       );
@@ -477,7 +498,9 @@ export function printSingleReturnHtml(item, historyList) {
       <tr><td style="font-weight:600;">Jumlah &amp; Harga Satuan</td><td>${item.quantity} ${escapeHtml(item.unit)} &times; ${escapeHtml(formatRupiah(item.unitPrice))}</td></tr>
       <tr><td style="font-weight:600;">Total Nilai Retur</td><td><strong class="mono">${escapeHtml(formatRupiah(item.totalValue))}</strong></td></tr>
       <tr><td style="font-weight:600;">Alasan Retur</td><td>${escapeHtml(item.reason)}</td></tr>
-      <tr><td style="font-weight:600;">Metode Penyelesaian</td><td>${escapeHtml(resLabel)}</td></tr>
+      <tr><td style="font-weight:600;">Jenis Kompensasi</td><td>${escapeHtml(resLabel)}${item.deductionInvoiceNo ? ` (Faktur: <span class="mono">${escapeHtml(item.deductionInvoiceNo)}</span>)` : ""}</td></tr>
+      <tr><td style="font-weight:600;">Batas Klaim / Expired</td><td>${item.claimDeadlineEpochDay !== null && item.claimDeadlineEpochDay !== undefined ? escapeHtml(formatDisplayDate(item.claimDeadlineEpochDay)) : "-"}</td></tr>
+      <tr><td style="font-weight:600;">No. WA Sales</td><td>${escapeHtml(item.salesWhatsapp || "-")}</td></tr>
       <tr><td style="font-weight:600;">Catatan Tindak Lanjut</td><td>${escapeHtml(item.followUpNote || "-")}</td></tr>
       <tr><td style="font-weight:600;">Catatan Tambahan</td><td>${escapeHtml(item.notes || "-")}</td></tr>
     </table>

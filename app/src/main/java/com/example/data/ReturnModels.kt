@@ -41,7 +41,8 @@ enum class ResolutionType(val labelId: String) {
     NONE("Belum Ditentukan"),
     REFUND("Refund Tunai/Transfer"),
     EXCHANGE("Tukar Barang Baru"),
-    CREDIT_NOTE("Potong Nota / Kredit");
+    CREDIT_NOTE("Potong Nota / Kredit"),
+    WRITE_OFF("Hangus / Musnahkan (Non-Returable)");
 
     companion object {
         fun fromRaw(raw: String?): ResolutionType =
@@ -164,6 +165,9 @@ data class ReturnItem(
     val notes: String = "",
     val photoBase64: String = "",
     val resolutionType: String = ResolutionType.NONE.name,
+    val deductionInvoiceNo: String = "",
+    val claimDeadlineEpochDay: Long? = null,
+    val salesWhatsapp: String = "",
     val followUpNote: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

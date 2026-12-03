@@ -160,7 +160,10 @@ service cloud.firestore {
              data.status in ['WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED'] &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
              (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 250000 && data.photoBase64.matches('^[A-Za-z0-9+/=]*$'))) &&
-             (!('resolutionType' in data) || (data.resolutionType is string && data.resolutionType in ['NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE'])) &&
+             (!('resolutionType' in data) || (data.resolutionType is string && data.resolutionType in ['NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE', 'WRITE_OFF'])) &&
+             (!('deductionInvoiceNo' in data) || (data.deductionInvoiceNo is string && data.deductionInvoiceNo.size() <= 60)) &&
+             (!('claimDeadlineEpochDay' in data) || data.claimDeadlineEpochDay == null || (data.claimDeadlineEpochDay is int && data.claimDeadlineEpochDay >= 0 && data.claimDeadlineEpochDay <= 100000)) &&
+             (!('salesWhatsapp' in data) || (data.salesWhatsapp is string && data.salesWhatsapp.size() <= 30 && data.salesWhatsapp.matches('^[0-9+\\-() ]{0,30}$'))) &&
              (!('followUpNote' in data) || (data.followUpNote is string && data.followUpNote.size() <= 500));
     }
 
@@ -186,7 +189,7 @@ service cloud.firestore {
              data.newStatus is string &&
              data.newStatus in ['WAITING', 'SENT_TO_SUPPLIER', 'PROCESSING', 'COMPLETED', 'REJECTED'] &&
              data.resolutionType is string &&
-             data.resolutionType in ['NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE'] &&
+             data.resolutionType in ['NONE', 'REFUND', 'EXCHANGE', 'CREDIT_NOTE', 'WRITE_OFF'] &&
              data.followUpNote is string &&
              data.followUpNote.size() <= 500 &&
              data.changedBy is string &&
@@ -260,7 +263,7 @@ service cloud.firestore {
             (
               (
                 canStatus &&
-                changed.hasOnly(['status', 'resolutionType', 'followUpNote', 'updatedAt'])
+                changed.hasOnly(['status', 'resolutionType', 'deductionInvoiceNo', 'followUpNote', 'updatedAt'])
               ) ||
               (
                 canEdit &&
@@ -270,7 +273,8 @@ service cloud.firestore {
                   'returnType', 'partnerName', 'itemName', 'sku',
                   'quantity', 'unit', 'unitPrice', 'totalValue',
                   'reason', 'status', 'notes', 'photoBase64',
-                  'resolutionType', 'followUpNote', 'updatedAt'
+                  'resolutionType', 'deductionInvoiceNo', 'claimDeadlineEpochDay',
+                  'salesWhatsapp', 'followUpNote', 'updatedAt'
                 ])
               )
             )
@@ -371,7 +375,8 @@ service cloud.firestore {
                            'returnType', 'partnerName', 'itemName', 'sku',
                            'quantity', 'unit', 'unitPrice', 'totalValue',
                            'reason', 'status', 'notes', 'photoBase64',
-                           'resolutionType', 'followUpNote', 'createdAt', 'updatedAt'
+                           'resolutionType', 'deductionInvoiceNo', 'claimDeadlineEpochDay',
+                           'salesWhatsapp', 'followUpNote', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().userId == request.auth.uid &&
                          incoming().createdAt is timestamp &&
